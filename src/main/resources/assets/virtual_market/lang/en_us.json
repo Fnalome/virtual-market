@@ -1,0 +1,32 @@
+{
+    "item.virtual_market.phone": "Phone",
+
+    "gui.virtual_market.market": "Phone",
+    "gui.virtual_market.search": "Search",
+    "gui.virtual_market.deposit": "Deposit: %s",
+    "gui.virtual_market.page": "%s / %s",
+    "gui.virtual_market.page.prev": "Previous page",
+    "gui.virtual_market.page.next": "Next page",
+
+    "gui.virtual_market.sort.key.tip": "Sort by",
+    "gui.virtual_market.sort.dir.tip": "Ascending / Descending",
+    "gui.virtual_market.sort.asc": "Asc",
+    "gui.virtual_market.sort.desc": "Desc",
+    "sort.virtual_market.added": "Added",
+    "sort.virtual_market.name": "Name",
+    "sort.virtual_market.item_id": "Item ID",
+
+    "message.virtual_market.buy": "Bought %s for %s each, total %s",
+    "message.virtual_market.sell": "Sold %s for %s each, total +%s",
+    "message.virtual_market.durability": " (durability %s%%)",
+
+
+    "tooltip.virtual_market.value": "Value: %s",
+    "tooltip.virtual_market.durability": " (durability %s%% -> actual %s)",
+
+    "debug.virtual_market.no_data": "[Phone] Market data unavailable",
+    "debug.virtual_market.header": "-- Phone - My Market --",
+    "debug.virtual_market.my_deposit": "My deposit: %s",
+    "debug.virtual_market.empty": "Nothing in the market yet. Sell something to it first.",
+    "debug.virtual_market.more": "... and %s more not listed"
+}

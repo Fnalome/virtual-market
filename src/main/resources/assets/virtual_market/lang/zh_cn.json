@@ -1,0 +1,32 @@
+{
+    "item.virtual_market.phone": "手机",
+
+    "gui.virtual_market.market": "手机",
+    "gui.virtual_market.search": "搜索",
+    "gui.virtual_market.deposit": "存款：%s",
+    "gui.virtual_market.page": "%s / %s",
+    "gui.virtual_market.page.prev": "上一页",
+    "gui.virtual_market.page.next": "下一页",
+
+    "gui.virtual_market.sort.key.tip": "排序依据",
+    "gui.virtual_market.sort.dir.tip": "正序 / 反序",
+    "gui.virtual_market.sort.asc": "正序",
+    "gui.virtual_market.sort.desc": "反序",
+    "sort.virtual_market.added": "加入时间",
+    "sort.virtual_market.name": "名称",
+    "sort.virtual_market.item_id": "物品ID",
+
+    "message.virtual_market.buy": "买入 ×%s，单价 %s，共 %s",
+    "message.virtual_market.sell": "卖出 ×%s，单价 %s，共 +%s",
+    "message.virtual_market.durability": "（耐久 %s%%）",
+
+
+    "tooltip.virtual_market.value": "价值：%s",
+    "tooltip.virtual_market.durability": "（耐久 %s%% → 实际 %s）",
+
+    "debug.virtual_market.no_data": "[手机] 拿不到市场数据",
+    "debug.virtual_market.header": "── 手机 · 我的市场 ──",
+    "debug.virtual_market.my_deposit": "我的存款：%s",
+    "debug.virtual_market.empty": "市场里还没有任何物品。先卖点东西给它。",
+    "debug.virtual_market.more": "…… 还有 %s 种未列出"
+}

@@ -1,0 +1,17 @@
+pluginManagement {
+    repositories {
+        gradlePluginPortal()
+        maven {
+            name = 'MinecraftForge'
+            url = 'https://maven.minecraftforge.net/'
+        }
+    }
+}
+
+plugins {
+    id 'org.gradle.toolchains.foojay-resolver-convention' version '0.5.0'
+}
+
+// 工程名。不写这一行时 Gradle 用目录名当工程名（jar 的 MANIFEST.MF 里
+// Implementation-Title 就是它），显式写死免得以后目录改名又不一样。
+rootProject.name = 'virtual-market'
