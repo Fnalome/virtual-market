@@ -18,6 +18,7 @@
 
     "message.virtual_market.buy": "买入 ×%s，单价 %s，共 %s",
     "message.virtual_market.sell": "卖出 ×%s，单价 %s，共 +%s",
+    "message.virtual_market.no_funds": "余额不足：成交价 %s，当前存款 %s，还差 %s",
     "message.virtual_market.durability": "（耐久 %s%%）",
 
 

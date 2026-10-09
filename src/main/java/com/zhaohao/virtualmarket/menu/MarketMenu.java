@@ -128,6 +128,14 @@ public class MarketMenu extends AbstractContainerMenu {
     /** 同一次连击里是否已经卖过（卖过就不再连买）。 */
     private boolean soldInBurst;
 
+    /**
+     * 最近一次给玩家发「余额不足」提示所在的游戏刻。
+     *
+     * <p>原版拖拽与 MouseTweaks 都是「划进一格点一次」，穷的时候一次拖动会连着触发一串
+     * 买不起，所以同一段连击（相邻游戏刻）里只提示一次，避免刷屏。
+     */
+    private long lastNoFundsTick = Long.MIN_VALUE;
+
     /** 当前货架是第几页（从 0 起）。服务端权威，客户端靠数据槽同步。 */
     private int page;
 
@@ -389,9 +397,22 @@ public class MarketMenu extends AbstractContainerMenu {
         double total = unit * amount;
 
         if (!this.data.spend(id, total)) {
-            // 同上：余额不够也是"什么都没变"，玩家对着存款和价格自己就能判断，不发提示。
-            LOGGER.info("[virtual_market] buy REFUSED (insufficient funds): item={} x{} cost={} player={}",
-                    itemId, amount, fmt(total), clicker.getName().getString());
+            double balance = this.deposit();
+            LOGGER.info("[virtual_market] buy REFUSED (insufficient funds): item={} x{} cost={} balance={} player={}",
+                    itemId, amount, fmt(total), fmt(balance), clicker.getName().getString());
+
+            // 【设计准则「能自证的不要提示」在这里的例外，理由由用户拍板】
+            // 别的情形（空格子、背包放不下）玩家看一眼就知道没生效；
+            // 但成交价用的是交易<b>之后</b>的价格（见上面的 previewBuyPrice），
+            // 玩家没法拿界面上看到的价格去算「我到底买不买得起」，差多少也算不出来 ——
+            // 属于「事件确实没发生、可玩家自己推不出来」，所以必须明说。
+            // 这里用 warn 而不是 info：失败反馈要走聊天栏留痕，动作栏一闪就没了。
+            long now = clicker.level().getGameTime();
+            if (now - this.lastNoFundsTick > 1L) {
+                this.lastNoFundsTick = now;
+                this.warn(clicker, Component.translatable("message.virtual_market.no_funds",
+                        fmt(total), fmt(balance), fmt(total - balance)).withStyle(ChatFormatting.RED));
+            }
             return;
         }
 

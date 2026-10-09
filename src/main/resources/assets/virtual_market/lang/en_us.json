@@ -18,6 +18,7 @@
 
     "message.virtual_market.buy": "Bought %s for %s each, total %s",
     "message.virtual_market.sell": "Sold %s for %s each, total +%s",
+    "message.virtual_market.no_funds": "Insufficient funds: price %s, deposit %s, short by %s",
     "message.virtual_market.durability": " (durability %s%%)",
 
 
