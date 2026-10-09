@@ -382,6 +382,45 @@ public class MarketMenu extends AbstractContainerMenu {
         //   模组侧改不掉。想让两种模式行为完全一致，只能选"放不下就不成交"。
         //
         // 于是这里的规则：背包放不下 → 整笔交易不成立。不扣钱、不动 B/S、不发货。
+        // （注意执行顺序：**先判余额、后判背包**，理由见下面余额那一段的注释。）
+
+        // 成交价用交易「之后」的价格（设计文档证明的必要条件）
+        double unit = state.previewBuyPrice(amount);
+        double total = unit * amount;
+
+        // ⚠ **顺序很关键：余额检查必须排在「背包放不下」之前。**
+        // 背包放不下的拒绝是静默的（玩家能自证：存款没变、价格没变、背包没多东西），
+        // 但两个条件同时成立时，先判背包就会把「买不起」这条真正需要明说的信息吞掉 ——
+        // 4.1.0 第一版就是这个顺序，用户报「钱不够却什么都不显示」。
+        //
+        // 这里刻意用**纯查询**（判据与 PlayerMarketData.spend 完全一致，含同一个 epsilon）：
+        // 查不买得起不能有副作用，真正的扣款仍由下面的 spend() 做。
+        double balance = this.deposit();
+        if (total - balance > 1.0E-9D) {
+            LOGGER.info("[virtual_market] buy REFUSED (insufficient funds): item={} x{} cost={} balance={} player={}",
+                    itemId, amount, fmt(total), fmt(balance), clicker.getName().getString());
+
+            // 【设计准则「能自证的不要提示」在这里的例外，理由由用户拍板】
+            // 别的情形（空格子、背包放不下）玩家看一眼就知道没生效；
+            // 但成交价用的是交易**之后**的价格（见上面的 previewBuyPrice），
+            // 玩家没法拿界面上看到的价格去算「我到底买不买得起」，差多少也算不出来 ——
+            // 属于「事件确实没发生、可玩家自己推不出来」，所以必须明说。
+            // 这里用 warn 而不是 info：失败反馈要走聊天栏留痕，动作栏一闪就没了。
+            // （容器界面开着时聊天栏照样绘制：GameRenderer.render 里 `!hideGui | screen != null`
+            //   就调 Gui.render，而 Gui.render 内部调 ChatComponent.render —— 字节码确认过。）
+            //
+            // ⚠ 哨兵值**绝不能用 Long.MIN_VALUE**：`now - Long.MIN_VALUE` 会溢出成负数，
+            // 条件恒为 false，而赋值又在 if 里面 → 提示永远发不出去（4.1.0 第一版就是这个 bug，
+            // 现象是「代码明明在分支里，游戏里却毫无反应」）。
+            long now = clicker.level().getGameTime();
+            if (this.lastNoFundsTick == Long.MIN_VALUE || now - this.lastNoFundsTick > 1L) {
+                this.lastNoFundsTick = now;
+                this.warn(clicker, Component.translatable("message.virtual_market.no_funds",
+                        fmt(total), fmt(balance), fmt(total - balance)).withStyle(ChatFormatting.RED));
+            }
+            return;
+        }
+
         if (!hasRoomFor(clicker, payout)) {
             // 日志是给"事后对账"用的：用户报「没效果」时，先翻游戏日志看这段有没有打印，
             // 就能区分"代码没跑"和"跑了但判断错了"（这只 bug 就是靠日志才定位到容量算错）。
@@ -392,27 +431,11 @@ public class MarketMenu extends AbstractContainerMenu {
             return;
         }
 
-        // 成交价用交易「之后」的价格（设计文档证明的必要条件）
-        double unit = state.previewBuyPrice(amount);
-        double total = unit * amount;
-
         if (!this.data.spend(id, total)) {
-            double balance = this.deposit();
-            LOGGER.info("[virtual_market] buy REFUSED (insufficient funds): item={} x{} cost={} balance={} player={}",
-                    itemId, amount, fmt(total), fmt(balance), clicker.getName().getString());
-
-            // 【设计准则「能自证的不要提示」在这里的例外，理由由用户拍板】
-            // 别的情形（空格子、背包放不下）玩家看一眼就知道没生效；
-            // 但成交价用的是交易<b>之后</b>的价格（见上面的 previewBuyPrice），
-            // 玩家没法拿界面上看到的价格去算「我到底买不买得起」，差多少也算不出来 ——
-            // 属于「事件确实没发生、可玩家自己推不出来」，所以必须明说。
-            // 这里用 warn 而不是 info：失败反馈要走聊天栏留痕，动作栏一闪就没了。
-            long now = clicker.level().getGameTime();
-            if (now - this.lastNoFundsTick > 1L) {
-                this.lastNoFundsTick = now;
-                this.warn(clicker, Component.translatable("message.virtual_market.no_funds",
-                        fmt(total), fmt(balance), fmt(total - balance)).withStyle(ChatFormatting.RED));
-            }
+            // 理论上到不了这里：上面已经用同一判据（同一个 epsilon）拦过买不起的情况。
+            // 真走到了说明两处判据漂移了，留日志便于事后对账，不重复给玩家提示。
+            LOGGER.warn("[virtual_market] buy REFUSED (spend failed after the funds check passed): item={} x{} cost={} balance={} player={}",
+                    itemId, amount, fmt(total), fmt(this.deposit()), clicker.getName().getString());
             return;
         }
 
