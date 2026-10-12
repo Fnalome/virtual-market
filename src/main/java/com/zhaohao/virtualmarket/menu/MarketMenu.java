@@ -27,7 +27,7 @@ import org.slf4j.Logger;
 
 import javax.annotation.Nullable;
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -139,7 +139,7 @@ public class MarketMenu extends AbstractContainerMenu {
     private static final long TRADE_BATCH_TICKS = 1L;
 
     /**
-     * 本批已经交易过的物品 → 这一批里的第一个方向（true = 买入，false = 卖出）。
+     * 本批已经交易过的物品（**只记物品，不记方向**：规则是"本批同一物品只放行第一笔，不分方向"）。
      *
      * <p>用户拍板的不变量：<b>卖出的前提是光标里拿着物品、买入的前提是光标是空的</b>，
      * 所以"卖掉又买回 / 买进又卖出"这种在同一刻发生的方向翻转，一定是伪造或过时的点击。
@@ -149,7 +149,7 @@ public class MarketMenu extends AbstractContainerMenu {
      * <p>清空是<b>懒惰</b>的：没有 tick 事件、也不需要定时器 —— 只在下一笔交易进来时比较刻号，
      * 对不上就清空，然后才查表（顺序不可颠倒，否则跨批那一下会被上一批的残留误伤）。
      */
-    private final Map<ResourceLocation, Boolean> tradedBatch = new HashMap<>();
+    private final Set<ResourceLocation> tradedBatch = new HashSet<>();
     private long tradedBatchTick = -1L;
 
     /** 当前货架是第几页（从 0 起）。服务端权威，客户端靠数据槽同步。 */
@@ -375,15 +375,14 @@ public class MarketMenu extends AbstractContainerMenu {
             this.tradedBatch.clear();
             this.tradedBatchTick = now;
         }
-        Boolean first = this.tradedBatch.get(itemId);
-        if (first != null) {
-            // 正常玩家不可能在 1~2 刻内对同一物品做两次独立操作，能走到这里的基本都是
-            // MouseTweaks 那类"同一格连点两下"的伪造/过时点击。留日志便于事后对账。
-            LOGGER.info("[virtual_market] trade DROPPED (same item already traded in this batch): item={} first={} dropped={} player={}",
-                    itemId, first ? "BUY" : "SELL", buying ? "BUY" : "SELL", clicker.getName().getString());
+        // Set.add 返回 false = 本批已经成交过这个物品 → 丢掉这一下。
+        // 正常玩家不可能在 1~2 刻内对同一物品做两次独立操作，能走到这里的基本都是
+        // MouseTweaks 那类"同一格连点两下"的伪造/过时点击。留日志便于事后对账。
+        if (!this.tradedBatch.add(itemId)) {
+            LOGGER.info("[virtual_market] trade DROPPED (same item already traded in this batch): item={} dropped={} player={}",
+                    itemId, buying ? "BUY" : "SELL", clicker.getName().getString());
             return false;
         }
-        this.tradedBatch.put(itemId, buying);
         return true;
     }
 
