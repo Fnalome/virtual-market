@@ -27,6 +27,7 @@ import org.slf4j.Logger;
 
 import javax.annotation.Nullable;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -129,6 +130,27 @@ public class MarketMenu extends AbstractContainerMenu {
      * 买不起，所以同一段连击（相邻游戏刻）里只提示一次，避免刷屏。
      */
     private long lastNoFundsTick = Long.MIN_VALUE;
+
+    /**
+     * 同一批交易容忍的刻数：0 = 只认同一刻；1 = 同刻及其后一刻（吞掉网络包被拆到相邻刻的那一拍）。
+     * 放宽的代价是"同一物品在 1 刻内的两次独立操作"会被吃掉，而人类做不到 50 毫秒内点两次，
+     * 所以 1 是安全的。再放宽就会开始误伤真实操作。
+     */
+    private static final long TRADE_BATCH_TICKS = 1L;
+
+    /**
+     * 本批已经交易过的物品 → 这一批里的第一个方向（true = 买入，false = 卖出）。
+     *
+     * <p>用户拍板的不变量：<b>卖出的前提是光标里拿着物品、买入的前提是光标是空的</b>，
+     * 所以"卖掉又买回 / 买进又卖出"这种在同一刻发生的方向翻转，一定是伪造或过时的点击。
+     * 来源就是 MouseTweaks 的"合并再取回"（Main.onMouseDrag L280 + L283）：它在同一格连发两次
+     * PICKUP，而客户端的 carried 滞后一个网络往返，第二下在服务端看来方向就反了。
+     *
+     * <p>清空是<b>懒惰</b>的：没有 tick 事件、也不需要定时器 —— 只在下一笔交易进来时比较刻号，
+     * 对不上就清空，然后才查表（顺序不可颠倒，否则跨批那一下会被上一批的残留误伤）。
+     */
+    private final Map<ResourceLocation, Boolean> tradedBatch = new HashMap<>();
+    private long tradedBatchTick = -1L;
 
     /** 当前货架是第几页（从 0 起）。服务端权威，客户端靠数据槽同步。 */
     private int page;
@@ -284,16 +306,9 @@ public class MarketMenu extends AbstractContainerMenu {
         UUID id = clicker.getUUID();
 
         switch (type) {
-            case PICKUP, QUICK_MOVE -> {
-                ItemStack carried = getCarried();
-                if (carried.isEmpty()) {
-                    // 空手的原版点击一律不买。原因见 clicked() 的注释：
-                    // MouseTweaks 的 Shift 拖动会沿路对每格发 QUICK_MOVE，旧语义下等于沿路整叠买入。
-                    // 买入现在只走客户端显式发的 MarketActionPacket（requestBuy）。
-                    return;
-                }
-                this.sell(carried, clicker, id);
-            }
+            // 完全按原版语义走：PICKUP = 拿起 / 放入；QUICK_MOVE = 把整叠搬到另一边。
+            // 光标空 → 从货架「拿起」= 买入（QUICK_MOVE 买整叠）；光标拿着物品 → 放进货架 = 卖出。
+            case PICKUP, QUICK_MOVE -> this.pickupOrQuickMove(slot, type, clicker, id);
             case QUICK_CRAFT -> {
                 // 原版拖拽划过：把手上的整叠卖进这一格，每次拖拽只结算一次
                 ItemStack carried = getCarried();
@@ -314,24 +329,62 @@ public class MarketMenu extends AbstractContainerMenu {
     }
 
     /**
-     * 客户端<b>显式</b>请求买入（{@code MarketActionPacket}，由 {@code MarketScreen.mouseClicked} 发出）。
+     * 货架格上的 PICKUP / QUICK_MOVE —— <b>完全按原版语义走</b>：
+     * <ul>
+     *   <li>光标<b>空</b> → 从格子里「拿起」= <b>买入</b>；{@code QUICK_MOVE}（Shift）买该物品的整叠。</li>
+     *   <li>光标<b>拿着物品</b> → 放进格子 = <b>卖出</b>（放到空货架格也算，等于把新物品登记进市场）。</li>
+     * </ul>
      *
-     * <p>为什么不让原版点击直接买：货架上的 {@code ClickType} 是<b>客户端说了算</b>的，
-     * 任何客户端模组都能伪造。MouseTweaks 的「Shift + 左键拖动」会对沿途每个新划进的格子
-     * 各发一次 {@code QUICK_MOVE}（其 {@code Main.onMouseDrag}），旧语义（空手点击 = 买入）下
-     * 就是「鼠标拖一下，沿路把货架整叠买一遍」—— 静默花钱，玩家根本不知道发生了什么。
-     * 真正的鼠标点击不经过伪造路径，所以买入只认这个包。
+     * <p>所以 MouseTweaks 的「Shift + 左键拖动」划过货架 = 对每格各做一次该操作 = 沿路各买一整叠，
+     * 这是它把玩家动作如实翻译成原版点击的正常结果（用户明确要求保留这套快速转移语义）。
      *
-     * @param bulk 按住 Shift = 买该物品的整叠（数量取物品自己的堆叠上限）
+     * <p>唯一要挡的是"同一批里同一物品方向翻转"（见 {@link #tradeGate}）——那不是语义问题，
+     * 而是同一刻的多次点击之间，服务端光标已经被前一下改掉了。
      */
-    public void requestBuy(ServerPlayer player, int slot, boolean bulk) {
-        if (this.data == null || slot < 0 || slot >= MARKET_SLOTS) {
+    private void pickupOrQuickMove(int slot, ClickType type, Player clicker, UUID id) {
+        ItemStack carried = getCarried();
+        boolean buying = carried.isEmpty();
+
+        // 交易主体：买入看货架那一格绑定的物品，卖出看光标上拿着的那一叠
+        ResourceLocation itemId = buying
+                ? this.market.boundId(slot)
+                : ForgeRegistries.ITEMS.getKey(carried.getItem());
+        if (itemId == null) {
+            // 买入：空格子；卖出：未知物品 —— 都不反应
             return;
         }
-        this.buy(slot, bulk, player, player.getUUID());
-        // buy() 可能自己提前返回（空格子 / 买不起 / 背包放不下），那时这两句是无害的空操作
-        this.broadcastChanges();
-        this.syncPrices();
+        if (!this.tradeGate(itemId, buying, clicker)) {
+            return;
+        }
+
+        if (buying) {
+            this.buy(slot, type == ClickType.QUICK_MOVE, clicker, id);
+        } else {
+            this.sell(carried, clicker, id);
+        }
+    }
+
+    /**
+     * 同一批交易里，同一个物品只放行第一笔（不区分方向），并记下它的方向。
+     *
+     * @return 放行则 true 并登记；本批已经交易过这个物品则 false（丢掉这一下）
+     */
+    private boolean tradeGate(ResourceLocation itemId, boolean buying, Player clicker) {
+        long now = clicker.level().getGameTime();
+        if (now - this.tradedBatchTick > TRADE_BATCH_TICKS) {
+            this.tradedBatch.clear();
+            this.tradedBatchTick = now;
+        }
+        Boolean first = this.tradedBatch.get(itemId);
+        if (first != null) {
+            // 正常玩家不可能在 1~2 刻内对同一物品做两次独立操作，能走到这里的基本都是
+            // MouseTweaks 那类"同一格连点两下"的伪造/过时点击。留日志便于事后对账。
+            LOGGER.info("[virtual_market] trade DROPPED (same item already traded in this batch): item={} first={} dropped={} player={}",
+                    itemId, first ? "BUY" : "SELL", buying ? "BUY" : "SELL", clicker.getName().getString());
+            return false;
+        }
+        this.tradedBatch.put(itemId, buying);
+        return true;
     }
 
     /**
