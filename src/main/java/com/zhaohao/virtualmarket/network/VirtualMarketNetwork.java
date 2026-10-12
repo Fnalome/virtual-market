@@ -23,8 +23,8 @@ public final class VirtualMarketNetwork {
     private VirtualMarketNetwork() {
     }
 
-    /** 协议版本号；改了包结构就要 +1。 */
-    private static final String PROTOCOL = "1";
+    /** 协议版本号；改了包结构就要 +1。2 = 加了「显式买入」包（MarketActionPacket）。 */
+    private static final String PROTOCOL = "2";
 
     public static final SimpleChannel CHANNEL = NetworkRegistry.ChannelBuilder
             .named(VirtualMarketMod.id("main"))
@@ -55,6 +55,13 @@ public final class VirtualMarketNetwork {
                 PagePacket::encode,
                 PagePacket::decode,
                 PagePacket::handle);
+
+        CHANNEL.registerMessage(
+                3,
+                MarketActionPacket.class,
+                MarketActionPacket::encode,
+                MarketActionPacket::decode,
+                MarketActionPacket::handle);
     }
 
     /** 把价格表推给某个玩家。 */
@@ -70,5 +77,15 @@ public final class VirtualMarketNetwork {
     /** 客户端请求翻到第几页。 */
     public static void sendPage(int page) {
         CHANNEL.sendToServer(new PagePacket(page));
+    }
+
+    /**
+     * 客户端请求买入货架上的第 {@code slot} 格。
+     *
+     * <p>买入只能走这条路 —— 货架上的原版点击在服务端一律不买（见 {@code MarketMenu.clicked}），
+     * 因为原版 {@code ClickType} 可以被客户端模组伪造（MouseTweaks 的 Shift 拖动就是沿路发 QUICK_MOVE）。
+     */
+    public static void sendBuy(int slot, boolean bulk) {
+        CHANNEL.sendToServer(new MarketActionPacket(slot, bulk));
     }
 }

@@ -122,12 +122,6 @@ public class MarketMenu extends AbstractContainerMenu {
     /** 原版拖拽（QUICK_CRAFT）本次是否已经结算过，防止一次拖动重复卖出。 */
     private boolean dragHandled;
 
-    /** 最近一次货架点击所在的游戏刻，用来识别「同一次拖拽连击」。 */
-    private long lastMarketClickTick = Long.MIN_VALUE;
-
-    /** 同一次连击里是否已经卖过（卖过就不再连买）。 */
-    private boolean soldInBurst;
-
     /**
      * 最近一次给玩家发「余额不足」提示所在的游戏刻。
      *
@@ -290,7 +284,16 @@ public class MarketMenu extends AbstractContainerMenu {
         UUID id = clicker.getUUID();
 
         switch (type) {
-            case PICKUP, QUICK_MOVE -> this.pickupOrQuickMove(slot, type, clicker, id);
+            case PICKUP, QUICK_MOVE -> {
+                ItemStack carried = getCarried();
+                if (carried.isEmpty()) {
+                    // 空手的原版点击一律不买。原因见 clicked() 的注释：
+                    // MouseTweaks 的 Shift 拖动会沿路对每格发 QUICK_MOVE，旧语义下等于沿路整叠买入。
+                    // 买入现在只走客户端显式发的 MarketActionPacket（requestBuy）。
+                    return;
+                }
+                this.sell(carried, clicker, id);
+            }
             case QUICK_CRAFT -> {
                 // 原版拖拽划过：把手上的整叠卖进这一格，每次拖拽只结算一次
                 ItemStack carried = getCarried();
@@ -311,32 +314,24 @@ public class MarketMenu extends AbstractContainerMenu {
     }
 
     /**
-     * PICKUP / QUICK_MOVE 落在货架上：<b>光标空 = 买入；光标拿着物品 = 卖出</b>。
+     * 客户端<b>显式</b>请求买入（{@code MarketActionPacket}，由 {@code MarketScreen.mouseClicked} 发出）。
      *
-     * <p>这里要挡掉一个 MouseTweaks 带来的退化情形：它的<b>无 Shift 拖动</b>是
-     * 「鼠标每划进一格就伪造一次 PICKUP」。于是第一格把手上整叠卖掉、光标变空之后，
-     * 后面扫过的格子会被当成「空手点击」而<b>连续买入</b>——卖了又买，很荒唐。
-     * 所以同一次连击（相邻游戏刻）里只要卖过，就不再触发买入。
+     * <p>为什么不让原版点击直接买：货架上的 {@code ClickType} 是<b>客户端说了算</b>的，
+     * 任何客户端模组都能伪造。MouseTweaks 的「Shift + 左键拖动」会对沿途每个新划进的格子
+     * 各发一次 {@code QUICK_MOVE}（其 {@code Main.onMouseDrag}），旧语义（空手点击 = 买入）下
+     * 就是「鼠标拖一下，沿路把货架整叠买一遍」—— 静默花钱，玩家根本不知道发生了什么。
+     * 真正的鼠标点击不经过伪造路径，所以买入只认这个包。
+     *
+     * @param bulk 按住 Shift = 买该物品的整叠（数量取物品自己的堆叠上限）
      */
-    private void pickupOrQuickMove(int slot, ClickType type, Player clicker, UUID id) {
-        long now = clicker.level().getGameTime();
-        boolean sameBurst = (now - this.lastMarketClickTick) <= 1L;
-        this.lastMarketClickTick = now;
-        if (!sameBurst) {
-            this.soldInBurst = false;
+    public void requestBuy(ServerPlayer player, int slot, boolean bulk) {
+        if (this.data == null || slot < 0 || slot >= MARKET_SLOTS) {
+            return;
         }
-
-        ItemStack carried = getCarried();
-        if (carried.isEmpty()) {
-            if (this.soldInBurst) {
-                // 同一次拖拽里后续划过的格子：刚刚那一下是卖，别再买回来
-                return;
-            }
-            this.buy(slot, type == ClickType.QUICK_MOVE, clicker, id);
-        } else {
-            this.sell(carried, clicker, id);
-            this.soldInBurst = true;
-        }
+        this.buy(slot, bulk, player, player.getUUID());
+        // buy() 可能自己提前返回（空格子 / 买不起 / 背包放不下），那时这两句是无害的空操作
+        this.broadcastChanges();
+        this.syncPrices();
     }
 
     /**

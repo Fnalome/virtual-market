@@ -9,11 +9,13 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Tooltip;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.registries.ForgeRegistries;
@@ -285,6 +287,29 @@ public class MarketScreen extends AbstractContainerScreen<MarketMenu> {
         }
         this.pendingPage = target;
         VirtualMarketNetwork.sendPage(target);
+    }
+
+    /**
+     * 货架格上按左键 / 右键 = <b>买入</b>（按住 Shift = 买一整叠）。光标拿着物品时不拦截 —— 那是卖出。
+     *
+     * <p>为什么买入要自己拦：原版点击在服务端看来只是一个 {@code ClickType}，
+     * <b>任何客户端模组都能伪造</b>。MouseTweaks 的「Shift + 左键拖动」会对沿途每个新进的格子
+     * 各发一次 {@code QUICK_MOVE}（见其 {@code Main.onMouseDrag}），在旧语义（空手点击 = 买入）下
+     * 就是「拖一下鼠标，沿路整叠买一遍」，静默花钱。而它的伪造点击走
+     * {@code AbstractContainerScreen.slotClicked}，<b>不经过 {@code mouseClicked}</b> ——
+     * 所以把「买入」收进这里，伪造点击就再也买不到东西（服务端那边也只认卖出）。
+     */
+    @Override
+    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        Slot slot = this.hoveredSlot;
+        if (slot != null && (button == 0 || button == 1)) {
+            int index = this.menu.slots.indexOf(slot);
+            if (index >= 0 && index < MarketMenu.MARKET_SLOTS && this.menu.getCarried().isEmpty()) {
+                VirtualMarketNetwork.sendBuy(index, Screen.hasShiftDown());
+                return true; // 吞掉这次点击：不再走原版路径，免得服务端又收到一个空手点击
+            }
+        }
+        return super.mouseClicked(mouseX, mouseY, button);
     }
 
     @Override
