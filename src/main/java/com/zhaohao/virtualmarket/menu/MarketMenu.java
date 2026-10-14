@@ -31,6 +31,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
@@ -313,7 +314,8 @@ public class MarketMenu extends AbstractContainerMenu {
                 // 原版拖拽划过：把手上的整叠卖进这一格，每次拖拽只结算一次
                 ItemStack carried = getCarried();
                 if (!carried.isEmpty() && !this.dragHandled) {
-                    this.sell(carried, clicker, id);
+                    // 卖的是光标上那一叠，位置就明说是 CURSOR
+                    this.sell(carried, TradeOrigin.CURSOR, clicker, id);
                     this.dragHandled = true;
                 }
             }
@@ -358,9 +360,16 @@ public class MarketMenu extends AbstractContainerMenu {
         }
 
         if (buying) {
-            this.buy(slot, type == ClickType.QUICK_MOVE, clicker, id);
+            // 「Shift 点击 = 买一整叠」这条策略由这里决定，然后换算成数量交给 buy。
+            // 数量取该物品<b>自己的</b>堆叠上限（工具是 1、雪球/鸡蛋是 16、大多数是 64），不是写死 64。
+            Item item = ForgeRegistries.ITEMS.getValue(itemId);
+            int amount = (type == ClickType.QUICK_MOVE && item != null)
+                    ? new ItemStack(item).getMaxStackSize()
+                    : 1;
+            this.buy(itemId, amount, clicker, id);
         } else {
-            this.sell(carried, clicker, id);
+            // 卖的是光标上那一叠，位置就明说是 CURSOR
+            this.sell(carried, TradeOrigin.CURSOR, clicker, id);
         }
     }
 
@@ -387,19 +396,17 @@ public class MarketMenu extends AbstractContainerMenu {
     }
 
     /**
-     * 买入。
+     * 买入。<b>只认参数，不看外部</b>：买什么由 {@code itemId} 给定，买多少由 {@code amount} 给定。
      *
-     * @param bulk Shift 点击 = 买「一整叠」。数量取<b>该物品自己的堆叠上限</b>
-     *             （工具是 1、雪球/鸡蛋是 16、大多数是 64），不是写死 64
+     * <p>它不读货架、也不看光标 —— 「Shift 点击 = 买一整叠」这类<b>策略</b>是调用方的事，
+     * 换算成具体数量后传进来（见 {@link #pickupOrQuickMove}）。
+     *
+     * @param amount 数量。普通点击 1；Shift 点击 = 该物品自己的堆叠上限
+     *               （工具是 1、雪球/鸡蛋是 16、大多数是 64），不是写死 64
      */
-    private void buy(int slot, boolean bulk, Player clicker, UUID id) {
-        ResourceLocation itemId = this.market.boundId(slot);
-        if (itemId == null) {
-            // 空格子：不提示、不反应 —— 玩家自己看得出来这格还没东西
-            return;
-        }
-        if (!isTradable(itemId)) {
-            // 空气 / 未知物品：货架里本就不该有它，防御性兜底
+    private void buy(ResourceLocation itemId, int amount, Player clicker, UUID id) {
+        if (itemId == null || !isTradable(itemId)) {
+            // 空气 / 未知物品：不进市场，静默拒绝（防御性兜底）
             return;
         }
 
@@ -414,7 +421,10 @@ public class MarketMenu extends AbstractContainerMenu {
             return;
         }
 
-        int amount = bulk ? new ItemStack(item).getMaxStackSize() : 1;
+        if (amount <= 0) {
+            return;
+        }
+
         ItemStack payout = new ItemStack(item, amount);
 
         // ⚠ 背包检查必须在<b>扣款之前</b>做，而且不能靠 Inventory.add 的返回值判断。
@@ -505,41 +515,81 @@ public class MarketMenu extends AbstractContainerMenu {
     }
 
     /**
-     * 卖出一叠。成功时会把 {@code carried} 清空。
+     * 交易标的<b>住在哪里</b> —— 由调用方<b>显式指定</b>，{@link #sell} 内部不再去猜。
+     *
+     * <p><b>为什么必须显式</b>：{@link ItemStack} 只是一个「物品 + 数量」的值对象，
+     * 光看它<b>根本分不出</b>这一叠是在光标上还是在某个格子里；而这两者的收尾动作完全不同
+     * （光标要 {@code setCarried}，格子要 {@code slot.set}）。早期版本靠"传进来的大概都是光标"
+     * 这个没说出口的假设，卖格子里的物品时也顺手去清光标 —— 于是「Shift 点背包格」会把
+     * 光标上那叠无关的物品凭空清掉。现在位置由参数给出，越界不可能发生。
+     */
+    private record TradeOrigin(@Nullable Slot slot) {
+
+        /** 光标（{@code AbstractContainerMenu.carried}）上那一叠。 */
+        static final TradeOrigin CURSOR = new TradeOrigin(null);
+
+        /** 某一个格子里的那一叠。 */
+        static TradeOrigin of(Slot slot) {
+            return new TradeOrigin(Objects.requireNonNull(slot, "TradeOrigin.of(null)：格子位置不能为空，光标请用 CURSOR"));
+        }
+
+        boolean onCursor() {
+            return this.slot == null;
+        }
+    }
+
+    /**
+     * 卖出一叠。<b>只认参数，不认外部</b>：卖哪一叠、它在哪儿，全部由参数给定。
+     *
+     * <p>它<b>绝不读 {@code getCarried()}</b>；收尾时也只动参数指定的那个位置：
+     * <ul>
+     *   <li>{@link TradeOrigin#CURSOR} —— 这一叠在光标上，成交后 {@code setCarried(EMPTY)}；</li>
+     *   <li>{@link TradeOrigin#of} —— 这一叠在某个格子里，成交后写回<b>那一格</b>（{@code slot.set}）。</li>
+     * </ul>
      *
      * @return <b>是否真的成交了</b>。调用 {@link #quickMoveStack} 时这个返回值是必须看的：
      *         原版 {@code doClick} 的 QUICK_MOVE 分支是
      *         {@code while (!回值.isEmpty() && isSameItem(slot.getItem(), 回值)) { 再调一次 } }，
      *         一旦「没成交却返回了非空」，那个 while 就永远出不来 —— 游戏直接卡死。
      */
-    private boolean sell(ItemStack carried, Player clicker, UUID id) {
-        Item item = carried.getItem();
+    private boolean sell(ItemStack stack, TradeOrigin origin, Player clicker, UUID id) {
+        Item item = stack.getItem();
         ResourceLocation itemId = ForgeRegistries.ITEMS.getKey(item);
         if (!isTradable(itemId)) {
             // 空气 / 未知物品：不进市场，静默拒绝
             return false;
         }
 
-        if (isInUse(carried)) {
+        if (isInUse(stack)) {
             // 你正拿着它开着这个界面。静默拒绝 —— 卖不出去本身就说明了，不必再弹提示。
             return false;
         }
 
-        int amount = carried.getCount();
+        int amount = stack.getCount();
+        if (amount <= 0) {
+            return false;
+        }
         // 首次卖出会自动登记进该玩家的市场
         MarketState state = this.data.stateOf(id, itemId);
 
         // 成交价按交易「之后」的价格算
         double unit = state.previewSellPrice(amount);
         // 带耐久的物品：按剩余耐久占比折算（设计文档规定）
-        double factor = PriceAdjust.durabilityFactor(carried);
+        double factor = PriceAdjust.durabilityFactor(stack);
         double total = unit * amount * factor;
 
         this.data.sell(id, itemId, amount);
         this.data.addDeposit(id, total);
 
-        carried.shrink(amount);
-        setCarried(carried.isEmpty() ? ItemStack.EMPTY : carried);
+        // 成交后把这一叠就地清空（amount 就是它的全部数量，所以必然归零），
+        // 并且<b>只</b>按参数指定的位置归位 —— 别处的物品一律不碰。
+        stack.shrink(amount);
+        if (origin.onCursor()) {
+            setCarried(stack.isEmpty() ? ItemStack.EMPTY : stack);
+        } else {
+            // Slot.set 内部会写回容器并 setChanged()，不需要我们再做第二遍
+            origin.slot().set(stack.isEmpty() ? ItemStack.EMPTY : stack);
+        }
 
         // 新物品要出现在货架上
         this.refreshCatalog();
@@ -800,8 +850,12 @@ public class MarketMenu extends AbstractContainerMenu {
         ItemStack stack = slot.getItem();
         ItemStack copy = stack.copy();
 
-        // 「搬进容器」= 卖出。sell 会把 stack 清空（shrink 到 0）
-        if (!this.sell(stack, player, player.getUUID())) {
+        // 「搬进容器」= 卖出。这里把「这一叠在哪」显式告诉 sell：它就在 index 这一格里，
+        // 所以 sell 收尾时只会写回这一格（slot.set），<b>绝不会去动光标</b> ——
+        // 光标上那叠是玩家另外拿着的，跟本次交易毫无关系。
+        // （早期版本没这个位置参数，sell 一律顺手 setCarried(EMPTY)，
+        //   于是「Shift 点背包格」会把光标物品凭空清掉，本次修掉的就是它。）
+        if (!this.sell(stack, TradeOrigin.of(slot), player, player.getUUID())) {
             // ⚠ 没成交（例如被锁定的手机）就必须返回空。
             // 原版 doClick 的 QUICK_MOVE 分支是：
             //   while (!回值.isEmpty() && ItemStack.isSameItem(slot.getItem(), 回值)) { 再调一次 }
@@ -809,13 +863,7 @@ public class MarketMenu extends AbstractContainerMenu {
             return ItemStack.EMPTY;
         }
 
-        // 把结果写回格子，并通知同步
-        if (stack.isEmpty()) {
-            slot.set(ItemStack.EMPTY);
-        } else {
-            slot.setChanged();
-        }
-
+        // 归位（slot.set + setChanged）已经在 sell 里按位置做完了，这里不再重复写回。
         this.broadcastChanges();
         this.syncPrices();
         return copy;
