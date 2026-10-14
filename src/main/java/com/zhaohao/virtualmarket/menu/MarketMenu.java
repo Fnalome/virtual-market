@@ -286,14 +286,26 @@ public class MarketMenu extends AbstractContainerMenu {
         // 只读、只打日志，绝不改变行为。目的：查清「双击背包格为什么会成批卖出」——
         // 到底进来的是 PICKUP_ALL 还是 QUICK_MOVE、几次、哪一侧在执行。
         ItemStack probeCarried = getCarried();
-        LOGGER.info("[virtual_market] CLICK side={} slot={} button={} type={} carried={} player={} tick={}",
+        LOGGER.info("[virtual_market] CLICK side={} slot={} button={} type={} carried={} shift={} player={} tick={}",
                 clicker.level().isClientSide ? "CLIENT" : "SERVER",
                 slotId, button, type,
                 probeCarried.isEmpty()
                         ? "EMPTY"
                         : (ForgeRegistries.ITEMS.getKey(probeCarried.getItem()) + " x" + probeCarried.getCount()),
+                clicker.isShiftKeyDown(),
                 clicker.getName().getString(),
                 clicker.level().getGameTime());
+
+        // 探针（4.2.8）：把调用栈打出来 —— 谁在调 clicked()（原版还是某个模组）一眼可辨。
+        if (clicker.level().isClientSide) {
+            StackTraceElement[] trace = new Throwable().getStackTrace();
+            StringBuilder sb = new StringBuilder();
+            for (int i = 1; i < Math.min(trace.length, 12); i++) {
+                sb.append(" <- ").append(trace[i].getClassName())
+                        .append('#').append(trace[i].getMethodName());
+            }
+            LOGGER.info("[virtual_market] CLICK-CALLER{}", sb);
+        }
 
         // 原版拖拽（不装 MouseTweaks 时按住左键划过）用的是 QUICK_CRAFT，
         // 它的 START / END 阶段 slotId 是 -999，所以这个重置要放在分支之前。
