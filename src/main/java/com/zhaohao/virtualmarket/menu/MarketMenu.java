@@ -282,6 +282,19 @@ public class MarketMenu extends AbstractContainerMenu {
 
     @Override
     public void clicked(int slotId, int button, ClickType type, Player clicker) {
+        // ===================== 探针（4.2.7）：记录每一次点击 =====================
+        // 只读、只打日志，绝不改变行为。目的：查清「双击背包格为什么会成批卖出」——
+        // 到底进来的是 PICKUP_ALL 还是 QUICK_MOVE、几次、哪一侧在执行。
+        ItemStack probeCarried = getCarried();
+        LOGGER.info("[virtual_market] CLICK side={} slot={} button={} type={} carried={} player={} tick={}",
+                clicker.level().isClientSide ? "CLIENT" : "SERVER",
+                slotId, button, type,
+                probeCarried.isEmpty()
+                        ? "EMPTY"
+                        : (ForgeRegistries.ITEMS.getKey(probeCarried.getItem()) + " x" + probeCarried.getCount()),
+                clicker.getName().getString(),
+                clicker.level().getGameTime());
+
         // 原版拖拽（不装 MouseTweaks 时按住左键划过）用的是 QUICK_CRAFT，
         // 它的 START / END 阶段 slotId 是 -999，所以这个重置要放在分支之前。
         if (type == ClickType.QUICK_CRAFT && getQuickcraftHeader(button) == QUICKCRAFT_HEADER_START) {
@@ -581,6 +594,12 @@ public class MarketMenu extends AbstractContainerMenu {
         this.data.sell(id, itemId, amount);
         this.data.addDeposit(id, total);
 
+        // 探针（4.2.7）：每一笔成交都留痕 —— 一笔一笔还是一整批，看这里最直接。
+        LOGGER.info("[virtual_market] SELL origin={} item={} x{} unit={} total={} depositNow={} player={} tick={}",
+                origin.onCursor() ? "CURSOR" : "SLOT",
+                itemId, amount, fmt(unit), fmt(total), fmt(this.deposit()),
+                clicker.getName().getString(), clicker.level().getGameTime());
+
         // 成交后把这一叠就地清空（amount 就是它的全部数量，所以必然归零），
         // 并且<b>只</b>按参数指定的位置归位 —— 别处的物品一律不碰。
         stack.shrink(amount);
@@ -849,6 +868,14 @@ public class MarketMenu extends AbstractContainerMenu {
 
         ItemStack stack = slot.getItem();
         ItemStack copy = stack.copy();
+
+        // 探针（4.2.7）：原版 QUICK_MOVE 分支会循环调用本方法。这里是 QMS 的入口，
+        // 每一笔卖出一行。连着的 QMS enter 越多，就说明那一串点击越密。
+        LOGGER.info("[virtual_market] QMS enter index={} item={} x{} carried={} player={} tick={}",
+                index, ForgeRegistries.ITEMS.getKey(stack.getItem()), stack.getCount(),
+                getCarried().isEmpty() ? "EMPTY"
+                        : (ForgeRegistries.ITEMS.getKey(getCarried().getItem()) + " x" + getCarried().getCount()),
+                player.getName().getString(), player.level().getGameTime());
 
         // 「搬进容器」= 卖出。这里把「这一叠在哪」显式告诉 sell：它就在 index 这一格里，
         // 所以 sell 收尾时只会写回这一格（slot.set），<b>绝不会去动光标</b> ——
