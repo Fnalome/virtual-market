@@ -1,0 +1,144 @@
+package com.zhaohao.virtualmarket.market;
+
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.item.ItemStack;
+import net.minecraftforge.registries.ForgeRegistries;
+
+import javax.annotation.Nullable;
+import java.util.Set;
+
+/**
+ * 市场身份键：<b>物品 id + 变体指纹</b>。
+ *
+ * <p>设计文档规定「只以物品 ID 作为市场身份」，但给了一份白名单：<b>药水类与附魔书</b>
+ * 允许用附加信息区分身份。落到这里就是：
+ *
+ * <ul>
+ *   <li><b>白名单物品</b>：{@code variant = "h1:" + SHA-256(规范化 NBT)}，见 {@link NbtCanonicalizer}；</li>
+ *   <li><b>其他物品</b>：{@code variant = ""}（{@link #PLAIN}），<b>完全不读 NBT</b> —— 与改造前一致，
+ *       旧存档天然兼容；</li>
+ *   <li>白名单物品若 NBT 为空、或剔除易变键后什么都不剩（{@code {}}），也退化为空变体。</li>
+ * </ul>
+ *
+ * <p><b>为什么必须有白名单</b>：若对所有物品都按 NBT 分行，箱子/背包类物品的每个内容状态
+ * 都会变成一种新商品，状态空间按 (I·Q+1)^n 爆炸（见《容器状态空间爆炸》），
+ * 存档、货架、初始均价池都会被打穿。所以「哪些物品读 NBT」是写死的集合，
+ * 以后要支持新类型就往 {@link #VARIANT_ITEMS} 里加一行，规范化管线不动。
+ *
+ * <p><b>算法冻结</b>：前缀 {@code h1} 表示当前规范化规则。规则一旦改动，旧变体全部失配，
+ * 所以任何改动都必须换成 {@code h2} 并写清迁移方式。
+ *
+ * <p>哈希不可逆，所以每个变体必须额外保存一份「代表栈」（{@link #blueprintOf}），
+ * 用于货架展示与买入发货。
+ */
+public record MarketKey(ResourceLocation id, String variant) implements Comparable<MarketKey> {
+
+    /** 普通物品的变体标记：空串表示「只有物品 id」。 */
+    public static final String PLAIN = "";
+
+    /** 哈希前缀（规范化算法版本）。 */
+    public static final String HASH_PREFIX = "h1:";
+
+    /**
+     * 读 NBT 的白名单。
+     *
+     * <p>⚠ <b>绝不要往里加箱子、背包、潜影盒一类</b> —— 那正是状态空间爆炸的来源。
+     */
+    private static final Set<ResourceLocation> VARIANT_ITEMS = Set.of(
+            new ResourceLocation("minecraft", "potion"),
+            new ResourceLocation("minecraft", "splash_potion"),
+            new ResourceLocation("minecraft", "lingering_potion"),
+            new ResourceLocation("minecraft", "enchanted_book"));
+
+    public MarketKey {
+        if (variant == null) {
+            variant = PLAIN;
+        }
+    }
+
+    /** 普通物品的键（只有物品 id）。 */
+    public static MarketKey plain(ResourceLocation id) {
+        return new MarketKey(id, PLAIN);
+    }
+
+    public static MarketKey of(ResourceLocation id, String variant) {
+        return new MarketKey(id, variant);
+    }
+
+    /** 从一叠物品推出身份键；空栈 / 未注册物品返回 null。 */
+    @Nullable
+    public static MarketKey of(@Nullable ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return null;
+        }
+        ResourceLocation id = ForgeRegistries.ITEMS.getKey(stack.getItem());
+        if (id == null) {
+            return null;
+        }
+        return new MarketKey(id, variantOf(id, stack.getTag()));
+    }
+
+    /** 该物品 id 是否属于「读 NBT」的白名单。 */
+    public static boolean hasVariant(ResourceLocation id) {
+        return VARIANT_ITEMS.contains(id);
+    }
+
+    /**
+     * 计算变体指纹。
+     *
+     * @return 非白名单 / 空标签 / 剔除后为 {@code {}} 时返回 {@link #PLAIN}
+     */
+    public static String variantOf(ResourceLocation id, @Nullable CompoundTag tag) {
+        if (!hasVariant(id) || tag == null || tag.isEmpty()) {
+            return PLAIN;
+        }
+        String text = NbtCanonicalizer.canonicalText(tag);
+        if ("{}".equals(text)) {
+            return PLAIN;
+        }
+        return HASH_PREFIX + NbtCanonicalizer.sha256Hex(text);
+    }
+
+    /**
+     * 生成「代表栈」：数量 1、不带耐久、不带自定义名。
+     *
+     * <p>哈希丢掉了名字与耐久，而货架展示、买入发货都需要一叠真实物品。
+     * 所以变体首次卖出时把那一叠洗成这个模板存起来。
+     */
+    public static ItemStack blueprintOf(ItemStack stack) {
+        ItemStack copy = stack.copy();
+        copy.setCount(1);
+        CompoundTag tag = copy.getTag();
+        if (tag != null) {
+            tag.remove("Damage");
+            tag.remove("RepairCost");
+            tag.remove("display");
+            if (tag.isEmpty()) {
+                copy.setTag(null);
+            }
+        }
+        return copy;
+    }
+
+    /** 是否只是普通物品（不读 NBT）。 */
+    public boolean isPlain() {
+        return this.variant.isEmpty();
+    }
+
+    /** 变体前缀是否是当前这一版算法。 */
+    public boolean isCurrentHash() {
+        return this.variant.startsWith(HASH_PREFIX) && this.variant.length() == HASH_PREFIX.length() + 64;
+    }
+
+    @Override
+    public String toString() {
+        return this.variant.isEmpty() ? this.id.toString() : this.id + "#" + this.variant;
+    }
+
+    @Override
+    public int compareTo(MarketKey other) {
+        int byId = this.id.compareTo(other.id);
+        return byId != 0 ? byId : this.variant.compareTo(other.variant);
+    }
+}

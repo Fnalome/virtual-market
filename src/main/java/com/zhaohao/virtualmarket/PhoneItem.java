@@ -1,5 +1,6 @@
 package com.zhaohao.virtualmarket;
 
+import com.zhaohao.virtualmarket.market.MarketKey;
 import com.zhaohao.virtualmarket.market.MarketState;
 import com.zhaohao.virtualmarket.market.PhoneInUse;
 import com.zhaohao.virtualmarket.market.PlayerMarketData;
@@ -85,24 +86,26 @@ public class PhoneItem extends Item {
                         String.format("%.4f", data.deposit(id)))
                 .withStyle(ChatFormatting.YELLOW), false);
 
-        Set<ResourceLocation> known = data.knownItems(id);
+        Set<MarketKey> known = data.knownKeys(id);
         if (known.isEmpty()) {
             player.displayClientMessage(Component.translatable("debug.virtual_market.empty")
                     .withStyle(ChatFormatting.GRAY), false);
             return;
         }
 
-        List<ResourceLocation> ids = new ArrayList<>(known);
-        ids.sort(Comparator.comparing(ResourceLocation::toString));
+        List<MarketKey> keys = new ArrayList<>(known);
+        keys.sort(Comparator.naturalOrder());
 
-        for (int i = 0; i < ids.size() && i < MAX_LISTED; i++) {
-            MarketState state = data.stateOrNull(id, ids.get(i));
+        for (int i = 0; i < keys.size() && i < MAX_LISTED; i++) {
+            MarketKey key = keys.get(i);
+            MarketState state = data.stateOrNull(id, key);
             if (state == null) {
                 continue;
             }
-            // 这一行是技术性调试输出（物品 id + B/S 原始数值），不含需要翻译的语句
+            // 这一行是技术性调试输出（身份键 + B/S 原始数值），不含需要翻译的语句；
+            // 白名单商品会打印成 id#h1:<64 位 hex>，方便对账时区分不同变体
             player.displayClientMessage(
-                    Component.literal(String.format("%s  →  %.4f", ids.get(i), state.price()))
+                    Component.literal(String.format("%s  →  %.4f", key, state.price()))
                             .withStyle(ChatFormatting.AQUA)
                             .append(Component.literal(String.format(
                                             "   (B=%.2f, S=%.2f)", state.bought(), state.sold()))
@@ -110,9 +113,9 @@ public class PhoneItem extends Item {
                     false);
         }
 
-        if (ids.size() > MAX_LISTED) {
+        if (keys.size() > MAX_LISTED) {
             player.displayClientMessage(Component.translatable("debug.virtual_market.more",
-                            String.valueOf(ids.size() - MAX_LISTED))
+                            String.valueOf(keys.size() - MAX_LISTED))
                     .withStyle(ChatFormatting.DARK_GRAY), false);
         }
     }

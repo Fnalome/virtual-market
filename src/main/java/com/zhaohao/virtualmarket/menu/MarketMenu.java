@@ -1,10 +1,12 @@
 package com.zhaohao.virtualmarket.menu;
 
 import com.zhaohao.virtualmarket.VirtualMarketMod;
+import com.zhaohao.virtualmarket.market.MarketKey;
 import com.zhaohao.virtualmarket.market.MarketState;
 import com.zhaohao.virtualmarket.market.PhoneInUse;
 import com.zhaohao.virtualmarket.market.PlayerMarketData;
 import com.zhaohao.virtualmarket.market.PriceAdjust;
+import com.zhaohao.virtualmarket.network.MarketSyncPacket;
 import com.zhaohao.virtualmarket.network.VirtualMarketNetwork;
 import com.mojang.logging.LogUtils;
 import net.minecraft.ChatFormatting;
@@ -117,9 +119,9 @@ public class MarketMenu extends AbstractContainerMenu {
     @Nullable
     private final PlayerMarketData data;
 
-    /** 搜索过滤结果；null 表示不过滤（显示全部卖过的物品）。 */
+    /** 搜索过滤结果；null 表示不过滤（显示全部卖过的商品）。 */
     @Nullable
-    private List<ResourceLocation> searchFilter;
+    private List<MarketKey> searchFilter;
 
     /** 原版拖拽（QUICK_CRAFT）本次是否已经结算过，防止一次拖动重复卖出。 */
     private boolean dragHandled;
@@ -150,7 +152,7 @@ public class MarketMenu extends AbstractContainerMenu {
      * <p>清空是<b>懒惰</b>的：没有 tick 事件、也不需要定时器 —— 只在下一笔交易进来时比较刻号，
      * 对不上就清空，然后才查表（顺序不可颠倒，否则跨批那一下会被上一批的残留误伤）。
      */
-    private final Set<ResourceLocation> tradedBatch = new HashSet<>();
+    private final Set<MarketKey> tradedBatch = new HashSet<>();
     private long tradedBatchTick = -1L;
 
     /** 当前货架是第几页（从 0 起）。服务端权威，客户端靠数据槽同步。 */
@@ -372,26 +374,24 @@ public class MarketMenu extends AbstractContainerMenu {
         ItemStack carried = getCarried();
         boolean buying = carried.isEmpty();
 
-        // 交易主体：买入看货架那一格绑定的物品，卖出看光标上拿着的那一叠
-        ResourceLocation itemId = buying
-                ? this.market.boundId(slot)
-                : ForgeRegistries.ITEMS.getKey(carried.getItem());
-        if (itemId == null) {
+        // 交易主体：买入看货架那一格绑定的身份键，卖出看光标上拿着的那一叠
+        MarketKey key = buying ? this.market.boundKey(slot) : MarketKey.of(carried);
+        if (key == null) {
             // 买入：空格子；卖出：未知物品 —— 都不反应
             return;
         }
-        if (!this.tradeGate(itemId, buying, clicker)) {
+        if (!this.tradeGate(key, buying, clicker)) {
             return;
         }
 
         if (buying) {
             // 「Shift 点击 = 买一整叠」这条策略由这里决定，然后换算成数量交给 buy。
-            // 数量取该物品<b>自己的</b>堆叠上限（工具是 1、雪球/鸡蛋是 16、大多数是 64），不是写死 64。
-            Item item = ForgeRegistries.ITEMS.getValue(itemId);
+            // 数量取该商品<b>自己的</b>堆叠上限（药水/附魔书是 1、雪球/鸡蛋是 16、大多数是 64），不是写死 64。
+            Item item = ForgeRegistries.ITEMS.getValue(key.id());
             int amount = (type == ClickType.QUICK_MOVE && item != null)
                     ? new ItemStack(item).getMaxStackSize()
                     : 1;
-            this.buy(itemId, amount, clicker, id);
+            this.buy(key, amount, clicker, id);
         } else {
             // 卖的是光标上那一叠，位置就明说是 CURSOR
             this.sell(carried, TradeOrigin.CURSOR, clicker, id);
@@ -403,18 +403,18 @@ public class MarketMenu extends AbstractContainerMenu {
      *
      * @return 放行则 true 并登记；本批已经交易过这个物品则 false（丢掉这一下）
      */
-    private boolean tradeGate(ResourceLocation itemId, boolean buying, Player clicker) {
+    private boolean tradeGate(MarketKey key, boolean buying, Player clicker) {
         long now = clicker.level().getGameTime();
         if (now - this.tradedBatchTick > TRADE_BATCH_TICKS) {
             this.tradedBatch.clear();
             this.tradedBatchTick = now;
         }
-        // Set.add 返回 false = 本批已经成交过这个物品 → 丢掉这一下。
-        // 正常玩家不可能在 1~2 刻内对同一物品做两次独立操作，能走到这里的基本都是
+        // Set.add 返回 false = 本批已经成交过这个商品 → 丢掉这一下。
+        // 正常玩家不可能在 1~2 刻内对同一商品做两次独立操作，能走到这里的基本都是
         // MouseTweaks 那类"同一格连点两下"的伪造/过时点击。留日志便于事后对账。
-        if (!this.tradedBatch.add(itemId)) {
+        if (!this.tradedBatch.add(key)) {
             LOGGER.info("[virtual_market] trade DROPPED (same item already traded in this batch): item={} dropped={} player={}",
-                    itemId, buying ? "BUY" : "SELL", clicker.getName().getString());
+                    key, buying ? "BUY" : "SELL", clicker.getName().getString());
             return false;
         }
         return true;
@@ -429,18 +429,13 @@ public class MarketMenu extends AbstractContainerMenu {
      * @param amount 数量。普通点击 1；Shift 点击 = 该物品自己的堆叠上限
      *               （工具是 1、雪球/鸡蛋是 16、大多数是 64），不是写死 64
      */
-    private void buy(ResourceLocation itemId, int amount, Player clicker, UUID id) {
-        if (itemId == null || !isTradable(itemId)) {
+    private void buy(MarketKey key, int amount, Player clicker, UUID id) {
+        if (key == null || !isTradable(key.id())) {
             // 空气 / 未知物品：不进市场，静默拒绝（防御性兜底）
             return;
         }
 
-        Item item = ForgeRegistries.ITEMS.getValue(itemId);
-        if (item == null) {
-            return;
-        }
-
-        MarketState state = this.data.stateOrNull(id, itemId);
+        MarketState state = this.data.stateOrNull(id, key);
         if (state == null) {
             // 货架上的东西必然卖过；防御性兜底，静默返回
             return;
@@ -450,7 +445,12 @@ public class MarketMenu extends AbstractContainerMenu {
             return;
         }
 
-        ItemStack payout = new ItemStack(item, amount);
+        // 白名单商品必须发「代表栈」：变体是哈希、不可逆，光凭 item id 造不出正确的药水/附魔书
+        ItemStack payout = this.data.displayStack(id, key);
+        if (payout.isEmpty()) {
+            return;
+        }
+        payout.setCount(amount);
 
         // ⚠ 背包检查必须在<b>扣款之前</b>做，而且不能靠 Inventory.add 的返回值判断。
         //
@@ -480,7 +480,7 @@ public class MarketMenu extends AbstractContainerMenu {
         double balance = this.deposit();
         if (total - balance > 1.0E-9D) {
             LOGGER.info("[virtual_market] buy REFUSED (insufficient funds): item={} x{} cost={} balance={} player={}",
-                    itemId, amount, fmt(total), fmt(balance), clicker.getName().getString());
+                    key, amount, fmt(total), fmt(balance), clicker.getName().getString());
 
             // 【设计准则「能自证的不要提示」在这里的例外，理由由用户拍板】
             // 别的情形（空格子、背包放不下）玩家看一眼就知道没生效；
@@ -507,7 +507,7 @@ public class MarketMenu extends AbstractContainerMenu {
             // 日志是给"事后对账"用的：用户报「没效果」时，先翻游戏日志看这段有没有打印，
             // 就能区分"代码没跑"和"跑了但判断错了"（这只 bug 就是靠日志才定位到容量算错）。
             LOGGER.info("[virtual_market] buy REFUSED (inventory full): item={} x{} player={}",
-                    itemId, amount, clicker.getName().getString());
+                    key, amount, clicker.getName().getString());
             // 【设计准则·能自证的不要提示】成交被拒时存款没变、价格没变、背包没多东西，
             // 玩家一眼就能推出"没生效"，所以对玩家零提示；日志留作事后对账。
             return;
@@ -517,11 +517,11 @@ public class MarketMenu extends AbstractContainerMenu {
             // 理论上到不了这里：上面已经用同一判据（同一个 epsilon）拦过买不起的情况。
             // 真走到了说明两处判据漂移了，留日志便于事后对账，不重复给玩家提示。
             LOGGER.warn("[virtual_market] buy REFUSED (spend failed after the funds check passed): item={} x{} cost={} balance={} player={}",
-                    itemId, amount, fmt(total), fmt(this.deposit()), clicker.getName().getString());
+                    key, amount, fmt(total), fmt(this.deposit()), clicker.getName().getString());
             return;
         }
 
-        this.data.buy(id, itemId, amount);
+        this.data.buy(id, key, amount);
 
         int dropped = this.give(clicker, payout);
 
@@ -532,10 +532,10 @@ public class MarketMenu extends AbstractContainerMenu {
             // 不可达分支：hasRoomFor 已经在扣款之前拦住"放不下"，所以正常永远到不了这里。
             // 只留日志，不给玩家提示 —— 不可达的提示就是死文案。
             LOGGER.warn("[virtual_market] buy DROPPED {} x{} on the ground (hasRoomFor said yes but add failed)",
-                    dropped, itemId);
+                    dropped, key);
         } else {
             LOGGER.info("[virtual_market] buy OK: item={} x{} player={}",
-                    itemId, amount, clicker.getName().getString());
+                    key, amount, clicker.getName().getString());
         }
     }
 
@@ -578,9 +578,8 @@ public class MarketMenu extends AbstractContainerMenu {
      *         一旦「没成交却返回了非空」，那个 while 就永远出不来 —— 游戏直接卡死。
      */
     private boolean sell(ItemStack stack, TradeOrigin origin, Player clicker, UUID id) {
-        Item item = stack.getItem();
-        ResourceLocation itemId = ForgeRegistries.ITEMS.getKey(item);
-        if (!isTradable(itemId)) {
+        MarketKey key = MarketKey.of(stack);
+        if (key == null || !isTradable(key.id())) {
             // 空气 / 未知物品：不进市场，静默拒绝
             return false;
         }
@@ -595,7 +594,7 @@ public class MarketMenu extends AbstractContainerMenu {
             return false;
         }
         // 首次卖出会自动登记进该玩家的市场
-        MarketState state = this.data.stateOf(id, itemId);
+        MarketState state = this.data.stateOf(id, key, stack);
 
         // 成交价按交易「之后」的价格算
         double unit = state.previewSellPrice(amount);
@@ -603,13 +602,13 @@ public class MarketMenu extends AbstractContainerMenu {
         double factor = PriceAdjust.durabilityFactor(stack);
         double total = unit * amount * factor;
 
-        this.data.sell(id, itemId, amount);
+        this.data.sell(id, key, amount, stack);
         this.data.addDeposit(id, total);
 
         // 探针（4.2.7）：每一笔成交都留痕 —— 一笔一笔还是一整批，看这里最直接。
         LOGGER.info("[virtual_market] SELL origin={} item={} x{} unit={} total={} depositNow={} player={} tick={}",
                 origin.onCursor() ? "CURSOR" : "SLOT",
-                itemId, amount, fmt(unit), fmt(total), fmt(this.deposit()),
+                key, amount, fmt(unit), fmt(total), fmt(this.deposit()),
                 clicker.getName().getString(), clicker.level().getGameTime());
 
         // 成交后把这一叠就地清空（amount 就是它的全部数量，所以必然归零），
@@ -640,26 +639,27 @@ public class MarketMenu extends AbstractContainerMenu {
         return String.format("%.4f", value);
     }
 
-    /** 把货架内容按「该玩家卖过的物品」重建（受搜索过滤影响，并按页截取）。 */
+    /** 把货架内容按「该玩家卖过的商品」重建（受搜索过滤影响，并按页截取）。 */
     private void refreshCatalog() {
         if (this.data == null) {
             return;
         }
-        Set<ResourceLocation> known = this.data.knownItems(this.player.getUUID());
-        List<ResourceLocation> all = new ArrayList<>();
+        UUID owner = this.player.getUUID();
+        Set<MarketKey> known = this.data.knownKeys(owner);
+        List<MarketKey> all = new ArrayList<>();
 
         if (this.searchFilter == null) {
-            for (ResourceLocation id : known) {
-                // 老存档里可能已经登记过空气，这里一并过滤掉
-                if (isTradable(id)) {
-                    all.add(id);
+            for (MarketKey key : known) {
+                // 老存档里可能已经登记过空气 / 被删模组的物品，这里一并过滤掉
+                if (isTradable(key.id())) {
+                    all.add(key);
                 }
             }
         } else {
-            // 只接受确实在该玩家市场里的 id —— 客户端传来的东西不能全信
-            for (ResourceLocation id : this.searchFilter) {
-                if (known.contains(id) && isTradable(id) && !all.contains(id)) {
-                    all.add(id);
+            // 只接受确实在该玩家市场里的键 —— 客户端传来的东西不能全信
+            for (MarketKey key : this.searchFilter) {
+                if (known.contains(key) && isTradable(key.id()) && !all.contains(key)) {
+                    all.add(key);
                 }
             }
         }
@@ -669,12 +669,13 @@ public class MarketMenu extends AbstractContainerMenu {
         this.page = Mth.clamp(this.page, 0, this.pageCount - 1);
 
         int from = this.page * MARKET_SLOTS;
-        List<ResourceLocation> pageItems = new ArrayList<>();
-        if (from < all.size()) {
-            pageItems.addAll(all.subList(from, Math.min(from + MARKET_SLOTS, all.size())));
+        List<MarketContainer.Cell> cells = new ArrayList<>();
+        for (int i = from; i < Math.min(from + MARKET_SLOTS, all.size()); i++) {
+            MarketKey key = all.get(i);
+            cells.add(new MarketContainer.Cell(key, this.data.displayStack(owner, key)));
         }
 
-        this.market.rebuild(pageItems);
+        this.market.rebuild(cells);
         this.slotsChanged(this.market);
     }
 
@@ -713,7 +714,7 @@ public class MarketMenu extends AbstractContainerMenu {
      *
      * <p>这里只做校验与重建，不信任客户端传来的内容本身。
      */
-    public void applySearch(List<ResourceLocation> matching) {
+    public void applySearch(List<MarketKey> matching) {
         if (!this.serverSide || this.data == null) {
             return;
         }
@@ -735,15 +736,15 @@ public class MarketMenu extends AbstractContainerMenu {
             return;
         }
         UUID id = serverPlayer.getUUID();
-        // LinkedHashMap：保持「首次卖出的先后」，客户端才能按「加入时间」排序
-        Map<ResourceLocation, Double> prices = new LinkedHashMap<>();
-        for (ResourceLocation itemId : this.data.knownItems(id)) {
-            MarketState state = this.data.stateOrNull(id, itemId);
+        // 有序 List：保持「首次卖出的先后」，客户端才能按「加入时间」排序
+        List<MarketSyncPacket.Entry> entries = new ArrayList<>();
+        for (MarketKey key : this.data.knownKeys(id)) {
+            MarketState state = this.data.stateOrNull(id, key);
             if (state != null) {
-                prices.put(itemId, state.price());
+                entries.add(new MarketSyncPacket.Entry(this.data.displayStack(id, key), state.price()));
             }
         }
-        VirtualMarketNetwork.syncPrices(serverPlayer, prices);
+        VirtualMarketNetwork.syncPrices(serverPlayer, entries);
     }
 
     // ------------------------------------------------------------------

@@ -1,14 +1,13 @@
 package com.zhaohao.virtualmarket.network;
 
 import com.zhaohao.virtualmarket.VirtualMarketMod;
-import net.minecraft.resources.ResourceLocation;
+import com.zhaohao.virtualmarket.market.MarketKey;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraftforge.network.NetworkRegistry;
 import net.minecraftforge.network.PacketDistributor;
 import net.minecraftforge.network.simple.SimpleChannel;
 
 import java.util.List;
-import java.util.Map;
 
 /**
  * 模组的网络通道。
@@ -23,8 +22,12 @@ public final class VirtualMarketNetwork {
     private VirtualMarketNetwork() {
     }
 
-    /** 协议版本号；改了包结构就要 +1。 */
-    private static final String PROTOCOL = "1";
+    /**
+     * 协议版本号；改了包结构就要 +1。
+     *
+     * <p>5.0.0：价目表改成传展示栈（带 NBT），搜索包改成传身份键（id + 变体）。
+     */
+    private static final String PROTOCOL = "2";
 
     public static final SimpleChannel CHANNEL = NetworkRegistry.ChannelBuilder
             .named(VirtualMarketMod.id("main"))
@@ -57,13 +60,13 @@ public final class VirtualMarketNetwork {
                 PagePacket::handle);
     }
 
-    /** 把价格表推给某个玩家。 */
-    public static void syncPrices(ServerPlayer player, Map<ResourceLocation, Double> prices) {
-        CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new MarketSyncPacket(prices));
+    /** 把价目表推给某个玩家。 */
+    public static void syncPrices(ServerPlayer player, List<MarketSyncPacket.Entry> entries) {
+        CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new MarketSyncPacket(entries));
     }
 
-    /** 客户端把搜到的物品列表发给服务端。 */
-    public static void sendSearch(List<ResourceLocation> matching) {
+    /** 客户端把搜到的商品列表发给服务端。 */
+    public static void sendSearch(List<MarketKey> matching) {
         CHANNEL.sendToServer(new SearchPacket(matching));
     }
 

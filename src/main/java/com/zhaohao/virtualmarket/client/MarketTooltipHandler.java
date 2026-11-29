@@ -31,7 +31,8 @@ public class MarketTooltipHandler {
             return;
         }
 
-        Double price = ClientMarketCache.priceOf(stack.getItem());
+        // 传整叠而不是 Item：药水 / 附魔书的价按 NBT 变体分开，光看 Item 分不出来
+        Double price = ClientMarketCache.priceOf(stack);
         if (price == null) {
             return;
         }

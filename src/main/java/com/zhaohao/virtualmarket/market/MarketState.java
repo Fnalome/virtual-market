@@ -1,17 +1,21 @@
 package com.zhaohao.virtualmarket.market;
 
 /**
- * 单个物品的市场状态。
+ * 单个商品（一个 {@link MarketKey}）的市场状态。
  *
- * <p>依据 {@code 虚拟市场.md} 的结论 <b>j2</b>：{@code P = √(d/s)}，
- * 其中 d 为需求量、s 为供给量。落到游戏里（见 {@code 市场设计纲要.md}）：
+ * <p>依据 {@code 虚拟市场：核心} 的结论 <b>j2</b>：{@code P = √(d/s)}，
+ * 其中 d 为需求量、s 为供给量。落到游戏里：
  *
  * <ul>
  *   <li>{@code B} —— 累积买入量（buy）</li>
  *   <li>{@code S} —— 累积卖出量（sell）</li>
- *   <li>初始 {@code B = S = 1}</li>
  *   <li>价格 {@code P = √(B / S)}</li>
  * </ul>
+ *
+ * <p><b>新商品的初始 B、S 不是 1</b>：设计文档要求「让新物品的初始 B、S 设为所有 B、S 的平均
+ * （分别平均）」，否则新物品恒以 1 起步，与合成材料的价格严重脱节，玩家会借此无风险套利。
+ * 均值由 {@link PlayerMarketData} 在首次登记时算好传进来，所以本类不再自带「新物品初值」的语义；
+ * {@link #DEFAULT} 只用于「市场里一件东西都还没有」时的回退。
  *
  * <p><b>成交价必须用交易之后的状态计算</b>。设计文档里证明过：
  * 若用交易<b>前</b>的价格成交，则「先买后卖」与「先卖后买」都能无条件套利；
@@ -27,17 +31,17 @@ public final class MarketState {
     /** B、S 的下限。推导要求二者恒大于 0，取一个小正数兜底。 */
     public static final double MIN = 1.0E-6D;
 
-    /** 新物品的初始 B、S。 */
-    public static final double INITIAL = 1.0D;
+    /** 空市场（还没有任何商品）时新商品的回退初值。 */
+    public static final double DEFAULT = 1.0D;
 
     /** 累积买入量 B。 */
     private double bought;
     /** 累积卖出量 S。 */
     private double sold;
 
-    /** 新建一个初始状态（B = S = 1）。 */
+    /** 用回退初值新建（只在没有参考均价时使用）。 */
     public MarketState() {
-        this(INITIAL, INITIAL);
+        this(DEFAULT, DEFAULT);
     }
 
     public MarketState(double bought, double sold) {
@@ -96,25 +100,6 @@ public final class MarketState {
         double price = previewSellPrice(amount);
         this.sold = clamp(this.sold + amount);
         return price;
-    }
-
-    // ------------------------------------------------------------------
-    // 回归（预留，v1 尚未接线）
-    // ------------------------------------------------------------------
-
-    /**
-     * 把 B、S 朝初始值拉回一点。
-     *
-     * <p>{@code 市场设计纲要.md} 第七节要求「玩家停止交易后价格会缓慢回归」，
-     * 但 {@code 市场设计纲要.md} 里把 B、S 定义为<b>累积</b>量且未提及回归速度，
-     * 这属于尚未定案的问题，所以 v1 <b>不调用</b>这个方法。
-     *
-     * @param factor 0~1，0 表示不动，1 表示直接回到初始值
-     */
-    public void revert(double factor) {
-        double f = Math.max(0.0D, Math.min(1.0D, factor));
-        this.bought = clamp(this.bought + (INITIAL - this.bought) * f);
-        this.sold = clamp(this.sold + (INITIAL - this.sold) * f);
     }
 
     private static double clamp(double value) {
