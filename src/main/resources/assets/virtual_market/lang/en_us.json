@@ -25,6 +25,18 @@
     "tooltip.virtual_market.value": "Value: %s",
     "tooltip.virtual_market.durability": " (durability %s%% -> actual %s)",
 
+    "command.virtual_market.no_data": "[Virtual Market] Market data unavailable",
+    "command.virtual_market.not_tradable": "The main-hand item cannot enter the market (air or unregistered item)",
+    "command.virtual_market.price.item": "Main hand: %s x%s",
+    "command.virtual_market.price.id": "Trade ID: %s",
+    "command.virtual_market.price.variant": "Variant: %s",
+    "command.virtual_market.price.variant.plain": "none (plain item, keyed by item ID only)",
+    "command.virtual_market.price.state": "B=%s, S=%s, price=%s",
+    "command.virtual_market.price.unregistered": "Not registered yet. Registering now would start at B=%s, S=%s (mean of your known items)",
+    "command.virtual_market.price.set": "Set %s: B=%s, S=%s, price=%s",
+    "command.virtual_market.deposit.now": "Deposit: %s",
+    "command.virtual_market.deposit.change": "Deposit: %s -> %s",
+
     "debug.virtual_market.no_data": "[Phone] Market data unavailable",
     "debug.virtual_market.header": "-- Phone - My Market --",
     "debug.virtual_market.my_deposit": "My deposit: %s",

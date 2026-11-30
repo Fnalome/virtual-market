@@ -102,6 +102,17 @@ public final class MarketState {
         return price;
     }
 
+    /**
+     * 直接改写 B、S（只给作弊指令用）。
+     *
+     * <p>正常交易路径绝不调用它 —— 那边只能通过 {@link #applyBuy(double)} /
+     * {@link #applySell(double)} 走，唯一的例外就是这个测试入口。
+     */
+    public void set(double bought, double sold) {
+        this.bought = clamp(bought);
+        this.sold = clamp(sold);
+    }
+
     private static double clamp(double value) {
         if (Double.isNaN(value) || value < MIN) {
             return MIN;

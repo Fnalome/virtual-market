@@ -102,7 +102,7 @@ public class MarketMenu extends AbstractContainerMenu {
      * 正常商品登记下来 —— 之后货架上就多出一个「能买、但买了什么都没有」的条目。
      * 未知物品（被删掉的模组留下的 id）同理。
      */
-    private static boolean isTradable(@Nullable ResourceLocation id) {
+    public static boolean isTradable(@Nullable ResourceLocation id) {
         if (id == null) {
             return false;
         }
@@ -732,19 +732,45 @@ public class MarketMenu extends AbstractContainerMenu {
         if (!this.serverSide || this.data == null) {
             return;
         }
-        if (!(this.player instanceof ServerPlayer serverPlayer)) {
+        if (this.player instanceof ServerPlayer serverPlayer) {
+            pushPrices(serverPlayer, this.data);
+        }
+    }
+
+    /**
+     * 把该玩家整个市场的价目表推给客户端（工具提示与界面都要用）。
+     *
+     * <p>抽成静态方法是为了给作弊指令用：指令可能在没有打开界面的情况下改数据，
+     * 那时仍要把价格推过去，否则工具提示还挂着旧值。
+     */
+    public static void pushPrices(ServerPlayer player, PlayerMarketData data) {
+        if (data == null) {
             return;
         }
-        UUID id = serverPlayer.getUUID();
+        UUID id = player.getUUID();
         // 有序 List：保持「首次卖出的先后」，客户端才能按「加入时间」排序
         List<MarketSyncPacket.Entry> entries = new ArrayList<>();
-        for (MarketKey key : this.data.knownKeys(id)) {
-            MarketState state = this.data.stateOrNull(id, key);
+        for (MarketKey key : data.knownKeys(id)) {
+            MarketState state = data.stateOrNull(id, key);
             if (state != null) {
-                entries.add(new MarketSyncPacket.Entry(this.data.displayStack(id, key), state.price()));
+                entries.add(new MarketSyncPacket.Entry(data.displayStack(id, key), state.price()));
             }
         }
-        VirtualMarketNetwork.syncPrices(serverPlayer, entries);
+        VirtualMarketNetwork.syncPrices(player, entries);
+    }
+
+    /**
+     * 外部（作弊指令等）改了市场数据后，让界面与客户端缓存跟上。
+     *
+     * <p>会重建货架 —— 指令可能刚刚<b>新登记</b>了一个商品，那它得出现在货架上。
+     */
+    public void refreshAfterExternalChange() {
+        if (!this.serverSide || this.data == null) {
+            return;
+        }
+        this.refreshCatalog();
+        this.broadcastChanges();
+        this.syncPrices();
     }
 
     // ------------------------------------------------------------------

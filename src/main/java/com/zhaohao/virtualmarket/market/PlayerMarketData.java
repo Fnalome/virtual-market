@@ -188,6 +188,44 @@ public class PlayerMarketData extends SavedData {
         return e == null ? null : e.holdings.get(key);
     }
 
+    /**
+     * 该玩家全部已登记商品的 B、S 均值（作弊指令先展示「若登记会用什么初值」）。
+     *
+     * @return {@code [B 均值, S 均值]}；市场为空时回退 {@link MarketState#DEFAULT}
+     */
+    public double[] initialValues(UUID id) {
+        Entry e = this.entries.get(id);
+        if (e == null) {
+            return new double[]{MarketState.DEFAULT, MarketState.DEFAULT};
+        }
+        return e.initialValues();
+    }
+
+    /**
+     * 直接把某个身份键的 B、S 设成给定值（只给作弊指令用）；没登记过就顺手登记。
+     *
+     * <p>正常路径下 B/S 只能由买卖累积（{@link #buy} / {@link #sell}），这里是唯一的例外。
+     *
+     * @param blueprintSource 主手那一叠：键属于白名单商品（药水 / 附魔书）时用它生成代表栈，
+     *                        否则忽略（可为 null）
+     */
+    public MarketState setValues(UUID id, MarketKey key, double bought, double sold,
+                                 @Nullable ItemStack blueprintSource) {
+        Entry e = entry(id);
+        Holding holding = e.holdings.get(key);
+        if (holding == null) {
+            ItemStack blueprint = (blueprintSource != null && MarketKey.hasVariant(key.id()))
+                    ? MarketKey.blueprintOf(blueprintSource)
+                    : null;
+            holding = new Holding(new MarketState(bought, sold), blueprint);
+            e.holdings.put(key, holding);
+        } else {
+            holding.state.set(bought, sold);
+        }
+        setDirty();
+        return holding.state;
+    }
+
     /** 该键的市场状态；没记录过返回 null（不产生副作用）。 */
     @Nullable
     public MarketState stateOrNull(UUID id, @Nullable MarketKey key) {

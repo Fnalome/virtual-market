@@ -1,5 +1,6 @@
 package com.zhaohao.virtualmarket;
 
+import com.zhaohao.virtualmarket.command.MarketCommand;
 import com.zhaohao.virtualmarket.config.VirtualMarketClientConfig;
 import com.zhaohao.virtualmarket.menu.MarketMenu;
 import net.minecraft.resources.ResourceLocation;
@@ -7,7 +8,9 @@ import net.minecraft.world.inventory.MenuType;
 import net.minecraft.world.item.CreativeModeTabs;
 import net.minecraft.world.item.Item;
 import net.minecraftforge.common.extensions.IForgeMenuType;
+import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.BuildCreativeModeTabContentsEvent;
+import net.minecraftforge.event.RegisterCommandsEvent;
 import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.fml.ModLoadingContext;
 import net.minecraftforge.fml.common.Mod;
@@ -69,6 +72,8 @@ public class VirtualMarketMod {
         com.zhaohao.virtualmarket.network.VirtualMarketNetwork.register();
         // 客户端配置：排序设置落在 config/virtual_market-client.toml，换世界也记得住
         ModLoadingContext.get().registerConfig(ModConfig.Type.CLIENT, VirtualMarketClientConfig.SPEC);
+        // 作弊/调试指令：/virtualmarket（别名 /vm），权限等级 >= 2
+        MinecraftForge.EVENT_BUS.addListener(MarketCommand::register);
     }
 
     /** 把手机放进「工具与实用物品」创造标签页，方便测试。 */

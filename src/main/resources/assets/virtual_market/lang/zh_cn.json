@@ -25,6 +25,18 @@
     "tooltip.virtual_market.value": "价值：%s",
     "tooltip.virtual_market.durability": "（耐久 %s%% → 实际 %s）",
 
+    "command.virtual_market.no_data": "[虚拟市场] 拿不到市场数据",
+    "command.virtual_market.not_tradable": "主手物品不能进市场（空气或未注册的物品）",
+    "command.virtual_market.price.item": "主手物品：%s ×%s",
+    "command.virtual_market.price.id": "交易 ID：%s",
+    "command.virtual_market.price.variant": "变体：%s",
+    "command.virtual_market.price.variant.plain": "无（普通物品，只按物品 ID）",
+    "command.virtual_market.price.state": "B=%s，S=%s，价格=%s",
+    "command.virtual_market.price.unregistered": "尚未登记。若现在登记，初值会是 B=%s、S=%s（你已有商品的均值）",
+    "command.virtual_market.price.set": "已设置 %s：B=%s，S=%s，价格=%s",
+    "command.virtual_market.deposit.now": "当前存款：%s",
+    "command.virtual_market.deposit.change": "存款：%s → %s",
+
     "debug.virtual_market.no_data": "[手机] 拿不到市场数据",
     "debug.virtual_market.header": "── 手机 · 我的市场 ──",
     "debug.virtual_market.my_deposit": "我的存款：%s",
