@@ -6,6 +6,8 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.registries.ForgeRegistries;
 
 import javax.annotation.Nullable;
+import java.util.HashSet;
+import java.util.Set;
 
 /**
  * 市场身份键：<b>物品 id + 变体指纹</b>。
@@ -95,14 +97,22 @@ public record MarketKey(ResourceLocation id, String variant) implements Comparab
      *
      * <p>哈希丢掉了名字、耐久，以及（对枪械这类模组）弹药数 / 热度等状态，而货架展示、
      * 买入发货都需要一叠真实物品。所以变体首次卖出时把那一叠洗成这个模板存起来：
-     * 身份键保留（买回来的仍是同一件商品），易变键按 {@link VariantRules#resetKeys()} 清空。
+     * 身份键保留（买回来的仍是同一件商品），易变键清空。
+     *
+     * <p>重置键 = 全局 {@link VariantRules#resetKeys()} ∪ 该物品规则自己的重置键。
+     * 模组专用状态（TACZ 的弹药数等）只挂在该物品上，不会误伤别的模组里同名的键。
      */
     public static ItemStack blueprintOf(ItemStack stack) {
         ItemStack copy = stack.copy();
         copy.setCount(1);
         CompoundTag tag = copy.getTag();
         if (tag != null) {
-            for (String key : VariantRules.resetKeys()) {
+            Set<String> reset = new HashSet<>(VariantRules.resetKeys());
+            ResourceLocation id = ForgeRegistries.ITEMS.getKey(stack.getItem());
+            if (id != null) {
+                reset.addAll(VariantRules.ruleFor(id).resetKeys());
+            }
+            for (String key : reset) {
                 tag.remove(key);
             }
             if (tag.isEmpty()) {

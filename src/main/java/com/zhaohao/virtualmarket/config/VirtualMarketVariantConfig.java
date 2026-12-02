@@ -10,7 +10,7 @@ import java.util.List;
  *
  * <p>这里决定「哪些物品按 NBT 区分身份、看哪些键」。默认值已经带上了 TACZ
  * （{@code tacz:modern_kinetic_gun} / {@code tacz:ammo} / {@code tacz:attachment} /
- * {@code tacz:ammo_box}）的规则，装没装 TACZ 都不影响别的物品。
+ * {@code tacz:ammo_box} / {@code tacz:workbench_a|b|c}）的规则，装没装 TACZ 都不影响别的物品。
  *
  * <p>用 {@link ModConfig.Type#COMMON} 而不是 SERVER：COMMON 配置在 {@code config/} 下，
  * 玩家和整合包作者都好找；跨端一致性由模组自己同步 —— 服务端在玩家登录 / 打开界面时
@@ -35,26 +35,31 @@ public final class VirtualMarketVariantConfig {
     /** 全局忽略的顶层 NBT 键。 */
     public static final ForgeConfigSpec.ConfigValue<List<? extends String>> IGNORED_NBT_KEYS;
 
-    /** 生成代表栈时剔除的顶层 NBT 键。 */
+    /** 全局：生成代表栈时剔除的顶层 NBT 键（模组专用键走 key_filter_items 的 | 后半段）。 */
     public static final ForgeConfigSpec.ConfigValue<List<? extends String>> BLUEPRINT_RESET_KEYS;
 
     private static final List<String> DEFAULT_KEY_FILTERS = List.of(
             // TACZ 的枪：具体型号看 GunId；皮肤看 GunDisplayId；配件槽是 AttachmentSCOPE / ATTACHMENTMUZZLE ...
-            "tacz:modern_kinetic_gun=GunId,GunDisplayId,Attachment*",
+            // | 后面是「只对这把枪生效」的代表栈重置键（弹药数、热度、等级这类状态不该被买回来）
+            "tacz:modern_kinetic_gun=GunId,GunDisplayId,Attachment*"
+                    + "|GunCurrentAmmoCount,HasBulletInBarrel,GunFireMode,HeatAmount,OverHeated,"
+                    + "DummyAmmo,MaxDummyAmmo,GunLevelExp,AttachmentLock",
             // 子弹：具体弹种看 AmmoId
             "tacz:ammo=AmmoId",
             // 配件本体：具体配件看 AttachmentId
             "tacz:attachment=AttachmentId",
-            // 弹药盒：具体弹种看 AmmoId（盒里剩多少发不算身份）
-            "tacz:ammo_box=AmmoId");
+            // 弹药盒：具体弹种看 AmmoId；盒里剩多少发不算身份，买回来给空盒
+            "tacz:ammo_box=AmmoId|AmmoCount",
+            // 枪械工作台：同一 item id 下靠 BlockId 区分具体工作台（内容包会换模型 / 界面）
+            "tacz:workbench_a=BlockId",
+            "tacz:workbench_b=BlockId",
+            "tacz:workbench_c=BlockId");
 
     /** 与 5.0.0 写死的行为一致；改它 = 改变药水 / 附魔书的哈希。 */
     private static final List<String> DEFAULT_IGNORED = List.of("Damage", "RepairCost", "display");
 
-    private static final List<String> DEFAULT_RESET = List.of(
-            "Damage", "RepairCost", "display",
-            "GunCurrentAmmoCount", "HasBulletInBarrel", "GunFireMode", "HeatAmount", "OverHeated",
-            "DummyAmmo", "MaxDummyAmmo", "GunLevelExp", "AttachmentLock", "AmmoCount");
+    /** 只放通用键；模组专用状态写进 key_filter_items 的 {@code |} 后半段。 */
+    private static final List<String> DEFAULT_RESET = List.of("Damage", "RepairCost", "display");
 
     static {
         ForgeConfigSpec.Builder builder = new ForgeConfigSpec.Builder();
@@ -77,8 +82,9 @@ public final class VirtualMarketVariantConfig {
                         "键名末尾的 * 是前缀匹配（Attachment* 命中 AttachmentSCOPE / AttachmentMUZZLE ...）。",
                         "这是给枪械 / 弹药 / 配件这类模组用的：具体型号在 NBT 里，但弹药数、开火模式、热度",
                         "这种状态每变一次就换一个新商品，必须排除掉。",
+                        "可选：再用 | 追加「只对本物品生效的代表栈重置键」，避免把模组专用状态名写进全局重置键。",
                         "默认已配置 TACZ；别的模组照样子加一行即可。",
-                        "示例：\"somemod:gun=GunId,Attachment*\"")
+                        "示例：\"somemod:gun=GunId,Attachment*|AmmoCount,Heat\"")
                 .defineListAllowEmpty("key_filter_items", DEFAULT_KEY_FILTERS, VirtualMarketVariantConfig::isNonBlankString);
 
         IGNORED_NBT_KEYS = builder
@@ -90,12 +96,11 @@ public final class VirtualMarketVariantConfig {
 
         BLUEPRINT_RESET_KEYS = builder
                 .comment(
-                        "生成「代表栈」（货架展示 / 买入发货用的那一叠）时剔除的顶层 NBT 键。",
+                        "全局：生成「代表栈」（货架展示 / 买入发货用的那一叠）时剔除的顶层 NBT 键。",
+                        "只放通用键（默认 Damage/RepairCost/display）；模组专用的计数器请写在",
+                        "key_filter_items 的 | 后半段，不要写在这里 —— 全局键会作用到所有按 NBT 区分的物品。",
                         "剔除只发生在复制出来当模板的那一叠上；⚠ 不要把参与身份的键写进这里，",
-                        "否则展示栈算出的哈希会和卖出时的哈希不一致（货架绑定会错位）。",
-                        "默认除了耐久 / 名字，还会把 TACZ 枪的弹药数、热度、等级等易变状态清零，",
-                        "避免「卖一把满弹的枪，买回来又是满弹」这种白拿弹药的循环。",
-                        "别的模组如果有类似的计数器，也把键名加进来。")
+                        "否则展示栈算出的哈希会和卖出时的哈希不一致（货架绑定会错位）。")
                 .defineListAllowEmpty("blueprint_reset_keys", DEFAULT_RESET, VirtualMarketVariantConfig::isNonBlankString);
 
         builder.pop();

@@ -57,23 +57,32 @@ public final class VariantRules {
             new ResourceLocation("minecraft", "lingering_potion"),
             new ResourceLocation("minecraft", "enchanted_book"));
 
-    /** 「全部顶层键都参与」的规则。 */
-    private static final Rule ALL_KEYS = new Rule(Set.of());
+    /** 「全部顶层键都参与、没有额外重置键」的规则。 */
+    private static final Rule ALL_KEYS = new Rule(Set.of(), Set.of());
 
     /** 默认全局忽略键：与 5.0.0 写死的行为一致（见旧版 {@code DROPPED_TOP_KEYS}）。 */
     private static final List<String> DEFAULT_IGNORED = List.of("Damage", "RepairCost", "display");
 
-    /** 默认代表栈重置键：前三个是 5.0.0 的行为，其余是 TACZ 的易变状态。 */
-    private static final List<String> DEFAULT_RESET = List.of(
-            "Damage", "RepairCost", "display",
-            "GunCurrentAmmoCount", "HasBulletInBarrel", "GunFireMode", "HeatAmount", "OverHeated",
-            "DummyAmmo", "MaxDummyAmmo", "GunLevelExp", "AttachmentLock", "AmmoCount");
+    /**
+     * 全局默认的代表栈重置键：只放「任何模组身上都说得通」的通用键。
+     *
+     * <p>模组专用状态（TACZ 的弹药数、热度……）走<b>规则里的</b> {@code resetKeys()}，
+     * 也就是配置项 {@code key_filter_items} 里 {@code |} 后半段 —— 这样它们只作用在
+     * 该物品上，不会误伤别的模组里同名的键。
+     */
+    private static final List<String> DEFAULT_RESET = List.of("Damage", "RepairCost", "display");
 
-    /** 一条规则：只包含这些顶层键（空集 = 全部键）。 */
-    public record Rule(Set<String> keys) {
+    /**
+     * 一条规则。
+     *
+     * @param keys      参与身份的顶层键（空集 = 全部键）
+     * @param resetKeys 生成代表栈时额外剔除的顶层键（只作用于本物品；与全局重置键取并集）
+     */
+    public record Rule(Set<String> keys, Set<String> resetKeys) {
 
         public Rule {
             keys = Set.copyOf(keys);
+            resetKeys = Set.copyOf(resetKeys);
         }
     }
 
@@ -171,7 +180,11 @@ public final class VariantRules {
                 // 内置白名单也会进 fullItems；客户端解析后是等价规则，无副作用
                 fullItems.add(entry.getKey().toString());
             } else {
-                keyFilters.add(entry.getKey() + "=" + String.join(",", rule.keys()));
+                String text = entry.getKey() + "=" + String.join(",", rule.keys());
+                if (!rule.resetKeys().isEmpty()) {
+                    text += "|" + String.join(",", rule.resetKeys());
+                }
+                keyFilters.add(text);
             }
         }
         fullItems.sort(String::compareTo);
@@ -194,23 +207,38 @@ public final class VariantRules {
             LOGGER.warn("[virtual_market] key_filter_items 条目格式应为 \"mod:item=Key1,Key2\"，已忽略: {}", raw);
             return null;
         }
+        String body = raw.substring(eq + 1);
+        String identityPart = body;
+        String resetPart = "";
+        int bar = body.indexOf('|');
+        if (bar >= 0) {
+            identityPart = body.substring(0, bar);
+            resetPart = body.substring(bar + 1);
+        }
+
+        Set<String> keys = parseKeyList(identityPart);
+        if (keys.isEmpty()) {
+            LOGGER.warn("[virtual_market] key_filter_items 条目没有列出任何身份键，已忽略: {}", raw);
+            return null;
+        }
+        return new Rule(keys, parseKeyList(resetPart));
+    }
+
+    /** 逗号分隔的键名列表；空串返回空集合。 */
+    private static Set<String> parseKeyList(String text) {
         Set<String> keys = new LinkedHashSet<>();
-        for (String part : raw.substring(eq + 1).split(",")) {
+        for (String part : text.split(",")) {
             String key = part.trim();
             if (!key.isEmpty()) {
                 keys.add(key);
             }
         }
-        if (keys.isEmpty()) {
-            LOGGER.warn("[virtual_market] key_filter_items 条目没有列出任何键，已忽略: {}", raw);
-            return null;
-        }
         if (keys.size() > MAX_KEYS_PER_ITEM) {
-            LOGGER.warn("[virtual_market] key_filter_items 条目键数超过 {}，已截断: {}", MAX_KEYS_PER_ITEM, raw);
+            LOGGER.warn("[virtual_market] 单条规则的键数超过 {}，已截断（原文本: {}）", MAX_KEYS_PER_ITEM, text);
             List<String> truncated = new ArrayList<>(keys).subList(0, MAX_KEYS_PER_ITEM);
             keys = new LinkedHashSet<>(truncated);
         }
-        return new Rule(keys);
+        return keys;
     }
 
     @Nullable
