@@ -748,6 +748,9 @@ public class MarketMenu extends AbstractContainerMenu {
             return;
         }
         UUID id = player.getUUID();
+        // 先把「哪些物品按 NBT 区分、看哪些键」推过去：客户端要用它现算身份键，
+        // 规则晚到一步，价目表里的变体商品就会挂错格子。
+        VirtualMarketNetwork.sendRules(player);
         // 有序 List：保持「首次卖出的先后」，客户端才能按「加入时间」排序
         List<MarketSyncPacket.Entry> entries = new ArrayList<>();
         for (MarketKey key : data.knownKeys(id)) {

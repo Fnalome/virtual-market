@@ -38,35 +38,52 @@ import java.util.Set;
  *   字符串：双引号，转义 \" 与控制字符
  *   数字：整型统一成十进制 long；float/double 按 double 输出
  * </pre>
+ *
+ * <p><b>取哪些键由调用方决定</b>（{@link VariantRules}）：顶层可以只挑几个键
+ * （例如 TACZ 的 {@code GunId} / {@code Attachment*}），其余键一律不参与本文本；
+ * 顶层还有一个全局忽略键集合。嵌套层不再过滤 —— 选中 {@code Attachment*} 就等于
+ * 让整棵配件 NBT 参与身份。
+ *
+ * <p><b>附魔信息不会被过滤</b>：{@code Enchantments} / {@code StoredEnchantments}
+ * 都是完整参与哈希的（其中 {@link #SET_LISTS} 里的列表按集合处理，顺序不影响结果），
+ * 所以附魔书按「附魔种类 + 等级」分开、附魔装备也不会互相混同。
+ * 会被剔除的只有顶层 {@code Damage} / {@code RepairCost} / {@code display}
+ * 这类不构成身份、或一变就换商品的键。
  */
 public final class NbtCanonicalizer {
 
     /**
-     * 顶层剔除的易变键。
-     *
-     * <p>{@code Damage}/{@code RepairCost}：设计规定耐久只<b>折算价格</b>，不构成身份；
-     * 若参与哈希，每掉一点耐久就是一种新商品。
-     * {@code display}：自定义名 / Lore 不该让商品分身，否则改个名就能凭空刷出新品类。
-     */
-    private static final Set<String> DROPPED_TOP_KEYS = Set.of("Damage", "RepairCost", "display");
-
-    /**
      * 语义上是「集合」的列表：元素顺序无关，规范化时按元素文本排序。
      *
-     * <p>只列白名单物品用得到的；其余列表（例如 Lore 行）保持原顺序。
+     * <p>{@code StoredEnchantments}：附魔书；{@code Enchantments}：普通附魔装备；
+     * {@code CustomPotionEffects}：自定义药水效果。
+     * 其余列表（例如 Lore 行）保持原顺序。
      */
-    private static final Set<String> SET_LISTS = Set.of("StoredEnchantments", "CustomPotionEffects");
+    private static final Set<String> SET_LISTS = Set.of("StoredEnchantments", "Enchantments", "CustomPotionEffects");
 
     private NbtCanonicalizer() {
     }
 
     /** 规范化整棵 NBT 树；null / 空标签返回 {@code {}}。 */
     public static String canonicalText(@Nullable CompoundTag tag) {
+        return canonicalText(tag, Set.of(), Set.of());
+    }
+
+    /**
+     * 按规则规范化 NBT 树。
+     *
+     * @param includedKeys 参与身份的顶层键；<b>空集 = 全部顶层键</b>。末尾带 {@code *} 表示前缀匹配
+     * @param ignoredKeys  顶层一律剔除的键（{@link #canonicalText(CompoundTag)} 的空集版本不做剔除）
+     * @return null / 空标签 / 选中键全都不存在时返回 {@code {}}
+     */
+    public static String canonicalText(@Nullable CompoundTag tag,
+                                       Set<String> includedKeys,
+                                       Set<String> ignoredKeys) {
         if (tag == null || tag.isEmpty()) {
             return "{}";
         }
         StringBuilder sb = new StringBuilder(64);
-        writeCompound(sb, tag, true);
+        writeCompound(sb, tag, true, includedKeys, ignoredKeys);
         return sb.toString();
     }
 
@@ -85,14 +102,15 @@ public final class NbtCanonicalizer {
     // 遍历
     // ------------------------------------------------------------------
 
-    private static void writeCompound(StringBuilder sb, CompoundTag tag, boolean topLevel) {
+    private static void writeCompound(StringBuilder sb, CompoundTag tag, boolean topLevel,
+                                      Set<String> includedKeys, Set<String> ignoredKeys) {
         List<String> keys = new ArrayList<>(tag.getAllKeys());
         keys.sort(String::compareTo);
 
         sb.append('{');
         boolean first = true;
         for (String key : keys) {
-            if (topLevel && DROPPED_TOP_KEYS.contains(key)) {
+            if (topLevel && !selected(key, includedKeys, ignoredKeys)) {
                 continue;
             }
             Tag value = tag.get(key);
@@ -110,9 +128,29 @@ public final class NbtCanonicalizer {
         sb.append('}');
     }
 
+    /** 顶层键是否参与身份：不在忽略集合里，且（没设筛选 或）命中筛选规则。 */
+    private static boolean selected(String key, Set<String> includedKeys, Set<String> ignoredKeys) {
+        if (ignoredKeys.contains(key)) {
+            return false;
+        }
+        if (includedKeys.isEmpty()) {
+            return true;
+        }
+        for (String pattern : includedKeys) {
+            if (pattern.endsWith(VariantRules.WILDCARD_SUFFIX)) {
+                if (key.startsWith(pattern.substring(0, pattern.length() - VariantRules.WILDCARD_SUFFIX.length()))) {
+                    return true;
+                }
+            } else if (pattern.equals(key)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static void writeValue(StringBuilder sb, Tag value, String path) {
         switch (value.getId()) {
-            case Tag.TAG_COMPOUND -> writeCompound(sb, (CompoundTag) value, false);
+            case Tag.TAG_COMPOUND -> writeCompound(sb, (CompoundTag) value, false, Set.of(), Set.of());
             case Tag.TAG_LIST -> writeList(sb, (ListTag) value, path);
             case Tag.TAG_BYTE_ARRAY -> {
                 sb.append("[B;");

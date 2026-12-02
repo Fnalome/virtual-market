@@ -18,7 +18,9 @@ import java.util.Map;
  * 交易界面读「有哪些商品」。
  *
  * <p><b>键由展示栈现算</b>：包子里只带展示栈，客户端用同一个
- * {@link MarketKey#of(ItemStack)} 重算出身份键。这样既省带宽，也不会出现两端算法漂移。
+ * {@link MarketKey#of(ItemStack)} 重算出身份键。这样既省带宽，也不会出现两端算法漂移 ——
+ * 前提是变体规则已经同步过：服务端在推价目表之前会先发 {@code VariantRulesPacket}
+ * （见 {@code MarketMenu#pushPrices}），所以这里拿到的规则一定就是服务端那份。
  *
  * <p><b>这里必须用 {@link LinkedHashMap}</b>：服务端是按「首次卖出的先后」发送的，
  * 而这个顺序就是界面里「加入时间」这一项排序的依据。换成 HashMap 顺序就丢了。

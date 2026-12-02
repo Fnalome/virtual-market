@@ -2,19 +2,24 @@ package com.zhaohao.virtualmarket;
 
 import com.zhaohao.virtualmarket.command.MarketCommand;
 import com.zhaohao.virtualmarket.config.VirtualMarketClientConfig;
+import com.zhaohao.virtualmarket.config.VirtualMarketVariantConfig;
 import com.zhaohao.virtualmarket.menu.MarketMenu;
+import com.zhaohao.virtualmarket.network.VirtualMarketNetwork;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.inventory.MenuType;
 import net.minecraft.world.item.CreativeModeTabs;
 import net.minecraft.world.item.Item;
 import net.minecraftforge.common.extensions.IForgeMenuType;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.BuildCreativeModeTabContentsEvent;
-import net.minecraftforge.event.RegisterCommandsEvent;
+import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.fml.ModLoadingContext;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.config.ModConfig;
+import net.minecraftforge.fml.event.config.ModConfigEvent;
+import net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent;
 import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
 import net.minecraftforge.registries.DeferredRegister;
 import net.minecraftforge.registries.ForgeRegistries;
@@ -72,8 +77,39 @@ public class VirtualMarketMod {
         com.zhaohao.virtualmarket.network.VirtualMarketNetwork.register();
         // 客户端配置：排序设置落在 config/virtual_market-client.toml，换世界也记得住
         ModLoadingContext.get().registerConfig(ModConfig.Type.CLIENT, VirtualMarketClientConfig.SPEC);
+        // 通用配置：NBT 变体规则（哪些物品按 NBT 区分身份），落在 config/virtual_market-common.toml
+        ModLoadingContext.get().registerConfig(ModConfig.Type.COMMON, VirtualMarketVariantConfig.SPEC);
+        // 配置就绪后把规则灌进 VariantRules；之后文件被改也会继续生效
+        modEventBus.addListener(this::commonSetup);
+        modEventBus.addListener(this::onConfigLoading);
+        modEventBus.addListener(this::onConfigReloading);
         // 作弊/调试指令：/virtualmarket（别名 /vm），权限等级 >= 2
         MinecraftForge.EVENT_BUS.addListener(MarketCommand::register);
+        // 玩家登录时先把变体规则推给客户端：tooltip 在没开界面时也要能查到价
+        MinecraftForge.EVENT_BUS.addListener(this::onPlayerLogin);
+    }
+
+    /** 配置阶段（FMLCommonSetup）读一次规则；配置加载事件可能早于这里的监听器注册。 */
+    private void commonSetup(FMLCommonSetupEvent event) {
+        VirtualMarketVariantConfig.reload();
+    }
+
+    private void onConfigLoading(ModConfigEvent.Loading event) {
+        if (event.getConfig().getSpec() == VirtualMarketVariantConfig.SPEC) {
+            VirtualMarketVariantConfig.reload();
+        }
+    }
+
+    private void onConfigReloading(ModConfigEvent.Reloading event) {
+        if (event.getConfig().getSpec() == VirtualMarketVariantConfig.SPEC) {
+            VirtualMarketVariantConfig.reload();
+        }
+    }
+
+    private void onPlayerLogin(PlayerEvent.PlayerLoggedInEvent event) {
+        if (event.getEntity() instanceof ServerPlayer player) {
+            VirtualMarketNetwork.sendRules(player);
+        }
     }
 
     /** 把手机放进「工具与实用物品」创造标签页，方便测试。 */

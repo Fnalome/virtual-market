@@ -2,6 +2,7 @@ package com.zhaohao.virtualmarket.network;
 
 import com.zhaohao.virtualmarket.VirtualMarketMod;
 import com.zhaohao.virtualmarket.market.MarketKey;
+import com.zhaohao.virtualmarket.market.VariantRules;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraftforge.network.NetworkRegistry;
 import net.minecraftforge.network.PacketDistributor;
@@ -26,8 +27,9 @@ public final class VirtualMarketNetwork {
      * 协议版本号；改了包结构就要 +1。
      *
      * <p>5.0.0：价目表改成传展示栈（带 NBT），搜索包改成传身份键（id + 变体）。
+     * <p>5.2.0：新增变体规则同步包（服务端 → 客户端），协议升到 3。
      */
-    private static final String PROTOCOL = "2";
+    private static final String PROTOCOL = "3";
 
     public static final SimpleChannel CHANNEL = NetworkRegistry.ChannelBuilder
             .named(VirtualMarketMod.id("main"))
@@ -58,6 +60,13 @@ public final class VirtualMarketNetwork {
                 PagePacket::encode,
                 PagePacket::decode,
                 PagePacket::handle);
+
+        CHANNEL.registerMessage(
+                3,
+                VariantRulesPacket.class,
+                VariantRulesPacket::encode,
+                VariantRulesPacket::decode,
+                VariantRulesPacket::handle);
     }
 
     /** 把价目表推给某个玩家。 */
@@ -68,6 +77,17 @@ public final class VirtualMarketNetwork {
     /** 客户端把搜到的商品列表发给服务端。 */
     public static void sendSearch(List<MarketKey> matching) {
         CHANNEL.sendToServer(new SearchPacket(matching));
+    }
+
+    /**
+     * 把服务端当前生效的 NBT 变体规则推给某个玩家。
+     *
+     * <p>顺序在 {@link #syncPrices} 之前：客户端要先拿到规则，才能用展示栈算出和服务器
+     * 一致的身份键。
+     */
+    public static void sendRules(ServerPlayer player) {
+        CHANNEL.send(PacketDistributor.PLAYER.with(() -> player),
+                new VariantRulesPacket(VariantRules.snapshot()));
     }
 
     /** 客户端请求翻到第几页。 */
