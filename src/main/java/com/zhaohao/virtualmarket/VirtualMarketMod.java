@@ -96,13 +96,14 @@ public class VirtualMarketMod {
 
     private void onConfigLoading(ModConfigEvent.Loading event) {
         if (event.getConfig().getSpec() == VirtualMarketVariantConfig.SPEC) {
-            VirtualMarketVariantConfig.reload();
+            // 带上 ModConfig：升级时会把新增默认值合并进配置文件并保存
+            VirtualMarketVariantConfig.reload(event.getConfig());
         }
     }
 
     private void onConfigReloading(ModConfigEvent.Reloading event) {
         if (event.getConfig().getSpec() == VirtualMarketVariantConfig.SPEC) {
-            VirtualMarketVariantConfig.reload();
+            VirtualMarketVariantConfig.reload(event.getConfig());
         }
     }
 

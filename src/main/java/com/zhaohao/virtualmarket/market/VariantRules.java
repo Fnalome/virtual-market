@@ -14,105 +14,94 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 「哪些物品读 NBT 区分身份」的可配置规则。
+ * 「哪些物品按 NBT 区分身份、看哪些键」的规则引擎。
  *
- * <p>4.x / 5.x 早期把白名单写死在 {@link MarketKey} 里（药水、附魔书）。枪械/弹药/配件
- * 这类模组（TACZ 等）靠 NBT 里的 {@code GunId} / {@code AmmoId} / {@code AttachmentId}
- * 区分具体物品，光看 item id 全是一种商品 —— 现在改成：
+ * <p>规则来自配置文件（{@link com.zhaohao.virtualmarket.config.VirtualMarketVariantConfig}），
+ * 服务端在玩家登录 / 推价目表前把原始规则串同步给客户端，两端用同一套解析。
+ *
+ * <p><b>语法是本模组自定义的</b>（TOML 只把它们当普通字符串）：
  *
  * <ul>
- *   <li><b>内置白名单</b>：药水 / 附魔书，永远读 NBT（旧存档与旧行为不变）；</li>
- *   <li><b>整包模式</b>（{@code full_nbt_items}）：只给 item id，除全局忽略键外的全部顶层 NBT 参与身份；</li>
- *   <li><b>键筛选模式</b>（{@code key_filter_items}）：{@code "mod:item=KeyA,KeyB,Attachment*"}，
- *       只有列出的顶层键参与身份，其余一律不看（枪的弹药数、开火模式、热度这类易变状态就不会把商品打散）；</li>
- *   <li><b>全局忽略键</b>（{@code ignored_nbt_keys}）与<b>代表栈重置键</b>（{@code blueprint_reset_keys}）。</li>
+ *   <li>条目里的物品 ID 末尾可加 {@code *} 表示前缀通配，如 {@code somemod:*}、{@code somemod:gun*}；</li>
+ *   <li>{@code key_filter_items} 的格式是 {@code "物品ID=身份键1,身份键2|清空键1,清空键2"}；</li>
+ *   <li>{@code full_nbt_items} 的格式是 {@code "物品ID|排除键1,排除键2"}（整包模式下的排除项）；</li>
+ *   <li>身份键末尾可加 {@code *} 表示前缀通配，如 {@code Attachment*}；</li>
+ *   <li>{@code |} 后面统一语义：既不参与区分，也会从货架样品里清掉。</li>
  * </ul>
  *
- * <p><b>只在本类做解析、合并与快照</b>，{@link MarketKey} 只问 {@link #hasVariant} /
- * {@link #ruleFor}。配置值由 {@code VirtualMarketVariantConfig} 读取后灌进来，
- * 服务端在玩家登录 / 打开界面时把 {@link #snapshot()} 推给客户端，
- * 保证两端用<b>同一套</b>规则算哈希（哈希由客户端现算，规则漂移会让货架与 tooltip 全部失配）。
+ * <p>药水 / 附魔书 / 旗帜写在配置默认值里（见配置文件教程 1），和其他模组物品一样可增删。
  *
- * <p><b>哈希算法仍冻结在 h1</b>：本类只改变「取哪些键」，不改变规范化文法。
- * 默认忽略键与内置白名单跟 5.0.0 完全一致，所以旧存档的药水 / 附魔书变体不变。
- * 玩家自行改规则后，已登记商品可能对不上旧变体 —— 这是预期，改规则前请先清空市场或接受旧条目失联。
+ * <p>哈希算法冻结在 h1：本类只决定「取哪些键」，不改变规范化文法；默认规则下
+ * 旧存档的药水 / 附魔书变体哈希不变。
  */
 public final class VariantRules {
 
     private static final Logger LOGGER = LogManager.getLogger("virtual_market");
 
-    /** 键名末尾的星号表示前缀匹配，例如 {@code Attachment*} 命中 AttachmentSCOPE / AttachmentMUZZLE... */
+    /** 键名 / 物品 ID 末尾的星号表示前缀匹配。 */
     public static final String WILDCARD_SUFFIX = "*";
 
-    /** 单条规则的键数上限：防止配置写错（比如把整段文档贴进去）撑爆内存。 */
+    /** 单条规则的键数上限。 */
     public static final int MAX_KEYS_PER_ITEM = 256;
 
     /** 配置项 / 同步包里的列表条数上限。 */
     public static final int MAX_RULES = 1024;
 
-    /** 内置白名单：这些物品永远按 NBT 区分，即使配置文件被清空。 */
-    private static final Set<ResourceLocation> BUILTIN = Set.of(
-            new ResourceLocation("minecraft", "potion"),
-            new ResourceLocation("minecraft", "splash_potion"),
-            new ResourceLocation("minecraft", "lingering_potion"),
-            new ResourceLocation("minecraft", "enchanted_book"));
 
-    /** 「全部顶层键都参与、没有额外重置键」的规则。 */
-    private static final Rule ALL_KEYS = new Rule(Set.of(), Set.of());
-
-    /** 默认全局忽略键：与 5.0.0 写死的行为一致（见旧版 {@code DROPPED_TOP_KEYS}）。 */
+    /** 默认全局忽略键：与 5.0.0 写死的行为一致。 */
     private static final List<String> DEFAULT_IGNORED = List.of("Damage", "RepairCost", "display");
 
-    /**
-     * 全局默认的代表栈重置键：只放「任何模组身上都说得通」的通用键。
-     *
-     * <p>模组专用状态（TACZ 的弹药数、热度……）走<b>规则里的</b> {@code resetKeys()}，
-     * 也就是配置项 {@code key_filter_items} 里 {@code |} 后半段 —— 这样它们只作用在
-     * 该物品上，不会误伤别的模组里同名的键。
-     */
+    /** 默认全局重置键：只放通用键。 */
     private static final List<String> DEFAULT_RESET = List.of("Damage", "RepairCost", "display");
+
+    /** 配置尚未加载时的兜底规则：全部键、默认忽略。 */
+    private static final Rule FALLBACK = new Rule(Set.of(), Set.copyOf(DEFAULT_IGNORED), Set.of());
 
     /**
      * 一条规则。
      *
-     * @param keys      参与身份的顶层键（空集 = 全部键）
-     * @param resetKeys 生成代表栈时额外剔除的顶层键（只作用于本物品；与全局重置键取并集）
+     * @param keys    参与身份的顶层键（空集 = 全部键，只用于整包模式）
+     * @param ignored 不参与身份的顶层键（已并入全局忽略）
+     * @param reset   生成货架样品时额外剔除的顶层键
      */
-    public record Rule(Set<String> keys, Set<String> resetKeys) {
+    public record Rule(Set<String> keys, Set<String> ignored, Set<String> reset) {
 
         public Rule {
             keys = Set.copyOf(keys);
-            resetKeys = Set.copyOf(resetKeys);
+            ignored = Set.copyOf(ignored);
+            reset = Set.copyOf(reset);
         }
     }
 
-    /** 同步给客户端的一整套规则（字符串形态，避免包结构跟着配置结构变）。 */
+    /** 前缀通配的规则（{@code somemod:*}、{@code Attachment*}）。 */
+    private record PatternRule(String prefix, Rule rule) {
+    }
+
+    /** 同步给客户端的一整套规则（原始字符串形态）。 */
     public record Snapshot(List<String> fullNbtItems,
                            List<String> keyFilterItems,
                            List<String> ignoredNbtKeys,
                            List<String> blueprintResetKeys) {
     }
 
-    private static volatile Map<ResourceLocation, Rule> rules = Map.of();
+    private static volatile Map<ResourceLocation, Rule> exact = Map.of();
+    private static volatile List<PatternRule> patterns = List.of();
+    private static volatile List<String> rawFullNbtItems = List.of();
+    private static volatile List<String> rawKeyFilterItems = List.of();
     private static volatile Set<String> ignoredKeys = Set.copyOf(DEFAULT_IGNORED);
     private static volatile Set<String> resetKeys = Set.copyOf(DEFAULT_RESET);
 
     private VariantRules() {
     }
 
-    /**
-     * 用配置（或服务端同步来的）规则整体替换当前规则。
-     *
-     * <p>内置白名单仍会并入：配置文件里删掉某一行不会让药水/附魔书退化成普通物品。
-     */
+    /** 用配置（或服务端同步来的）规则整体替换当前规则。 */
     public static synchronized void apply(List<String> fullNbtItems,
                                           List<String> keyFilterItems,
                                           List<String> ignoredNbtKeys,
                                           List<String> blueprintResetKeys) {
-        Map<ResourceLocation, Rule> next = new HashMap<>();
-        for (ResourceLocation id : BUILTIN) {
-            next.put(id, ALL_KEYS);
-        }
+        Set<String> globalIgnored = normalize(ignoredNbtKeys, DEFAULT_IGNORED);
+        Map<ResourceLocation, Rule> exactMap = new HashMap<>();
+        List<PatternRule> patternList = new ArrayList<>();
 
         int count = 0;
         for (String raw : safe(fullNbtItems)) {
@@ -120,11 +109,7 @@ public final class VariantRules {
                 LOGGER.warn("[virtual_market] full_nbt_items 超过 {} 条，多余的条目被忽略", MAX_RULES);
                 break;
             }
-            ResourceLocation id = parseId(raw);
-            if (id == null) {
-                continue;
-            }
-            next.put(id, ALL_KEYS);
+            parseFullEntry(raw, globalIgnored, exactMap, patternList);
         }
 
         count = 0;
@@ -133,128 +118,163 @@ public final class VariantRules {
                 LOGGER.warn("[virtual_market] key_filter_items 超过 {} 条，多余的条目被忽略", MAX_RULES);
                 break;
             }
-            int eq = raw.indexOf('=');
-            if (eq <= 0) {
-                LOGGER.warn("[virtual_market] key_filter_items 条目缺少 \"mod:item=Key\" 格式，已忽略: {}", raw);
-                continue;
-            }
-            ResourceLocation id = parseId(raw.substring(0, eq));
-            Rule rule = id == null ? null : parseKeyFilter(raw);
-            if (rule != null) {
-                next.put(id, rule);
-            }
+            parseFilterEntry(raw, globalIgnored, exactMap, patternList);
         }
 
-        rules = Collections.unmodifiableMap(next);
-        ignoredKeys = normalize(ignoredNbtKeys, DEFAULT_IGNORED);
+        exact = Map.copyOf(exactMap);
+        patterns = List.copyOf(patternList);
+        ignoredKeys = globalIgnored;
         resetKeys = normalize(blueprintResetKeys, DEFAULT_RESET);
+        rawFullNbtItems = List.copyOf(safe(fullNbtItems));
+        rawKeyFilterItems = List.copyOf(safe(keyFilterItems));
     }
 
-    /** 该物品 id 是否读 NBT 区分身份（内置白名单 + 配置）。 */
+    /** 该物品 id 是否读 NBT 区分身份（配置规则）。 */
     public static boolean hasVariant(ResourceLocation id) {
-        return BUILTIN.contains(id) || rules.containsKey(id);
+        if (exact.containsKey(id)) {
+            return true;
+        }
+        String text = id.toString();
+        for (PatternRule pattern : patterns) {
+            if (text.startsWith(pattern.prefix())) {
+                return true;
+            }
+        }
+        return false;
     }
 
-    /** 该物品的键筛选规则；没配置过的物品返回「全部键」。 */
+    /** 该物品的规则；没配置过返回兜底规则。 */
     public static Rule ruleFor(ResourceLocation id) {
-        return rules.getOrDefault(id, ALL_KEYS);
+        Rule rule = exact.get(id);
+        if (rule != null) {
+            return rule;
+        }
+        String text = id.toString();
+        for (PatternRule pattern : patterns) {
+            if (text.startsWith(pattern.prefix())) {
+                return pattern.rule();
+            }
+        }
+        return FALLBACK;
     }
 
-    /** 全局忽略的顶层键（任何按 NBT 区分的物品都不参与身份）。 */
+    /** 全局忽略的顶层键。 */
     public static Set<String> ignoredKeys() {
         return ignoredKeys;
     }
 
-    /** 生成代表栈时要剔除的顶层键（身份键不在此列时才会被剔掉）。 */
+    /** 生成代表栈时要剔除的顶层键（全局）。 */
     public static Set<String> resetKeys() {
         return resetKeys;
     }
 
-    /** 当前规则的可传输快照（服务端 → 客户端）。 */
+    /** 当前规则的原始串快照（服务端 → 客户端）。 */
     public static Snapshot snapshot() {
-        List<String> fullItems = new ArrayList<>();
-        List<String> keyFilters = new ArrayList<>();
-        for (Map.Entry<ResourceLocation, Rule> entry : rules.entrySet()) {
-            Rule rule = entry.getValue();
-            if (rule.keys().isEmpty()) {
-                // 内置白名单也会进 fullItems；客户端解析后是等价规则，无副作用
-                fullItems.add(entry.getKey().toString());
-            } else {
-                String text = entry.getKey() + "=" + String.join(",", rule.keys());
-                if (!rule.resetKeys().isEmpty()) {
-                    text += "|" + String.join(",", rule.resetKeys());
-                }
-                keyFilters.add(text);
-            }
-        }
-        fullItems.sort(String::compareTo);
-        keyFilters.sort(String::compareTo);
-        List<String> ignored = new ArrayList<>(ignoredKeys);
-        ignored.sort(String::compareTo);
-        List<String> reset = new ArrayList<>(resetKeys);
-        reset.sort(String::compareTo);
-        return new Snapshot(fullItems, keyFilters, ignored, reset);
+        return new Snapshot(rawFullNbtItems, rawKeyFilterItems,
+                sorted(ignoredKeys), sorted(resetKeys));
     }
 
     // ------------------------------------------------------------------
-    // 解析
+    // 解析：整包模式
     // ------------------------------------------------------------------
 
-    @Nullable
-    private static Rule parseKeyFilter(String raw) {
-        int eq = raw.indexOf('=');
-        if (eq <= 0 || eq == raw.length() - 1) {
-            LOGGER.warn("[virtual_market] key_filter_items 条目格式应为 \"mod:item=Key1,Key2\"，已忽略: {}", raw);
-            return null;
-        }
-        String body = raw.substring(eq + 1);
-        String identityPart = body;
-        String resetPart = "";
+    /**
+     * {@code "物品ID[|排除键1,排除键2]"}；物品 ID 末尾可带 {@code *}。
+     *
+     * <p>排除键 = 不参与区分，同时会从货架样品里清掉。
+     */
+    private static void parseFullEntry(String raw, Set<String> globalIgnored,
+                                       Map<ResourceLocation, Rule> exactMap,
+                                       List<PatternRule> patternList) {
+        String body = raw.trim();
         int bar = body.indexOf('|');
-        if (bar >= 0) {
-            identityPart = body.substring(0, bar);
-            resetPart = body.substring(bar + 1);
-        }
+        String idPart = (bar >= 0 ? body.substring(0, bar) : body).trim();
+        Set<String> excluded = bar >= 0 ? parseKeyList(body.substring(bar + 1), false) : Set.of();
+        Set<String> ignored = union(globalIgnored, excluded);
+        putTarget(idPart, new Rule(Set.of(), ignored, excluded), exactMap, patternList);
+    }
 
-        Set<String> keys = parseKeyList(identityPart);
+    // ------------------------------------------------------------------
+    // 解析：键筛选模式
+    // ------------------------------------------------------------------
+
+    /**
+     * {@code "物品ID=身份键1,身份键2[|清空键1,清空键2]"}；物品 ID 与身份键都可带末尾 {@code *}。
+     */
+    private static void parseFilterEntry(String raw, Set<String> globalIgnored,
+                                         Map<ResourceLocation, Rule> exactMap,
+                                         List<PatternRule> patternList) {
+        String body = raw.trim();
+        int eq = body.indexOf('=');
+        if (eq <= 0) {
+            LOGGER.warn("[virtual_market] key_filter_items 条目缺少 物品ID=身份键 的格式，已忽略: {}", raw);
+            return;
+        }
+        int bar = body.indexOf('|', eq + 1);
+        String idPart = body.substring(0, eq).trim();
+        String identityPart = (bar >= 0 ? body.substring(eq + 1, bar) : body.substring(eq + 1)).trim();
+        String resetPart = bar >= 0 ? body.substring(bar + 1) : "";
+        Set<String> keys = parseKeyList(identityPart, true);
         if (keys.isEmpty()) {
             LOGGER.warn("[virtual_market] key_filter_items 条目没有列出任何身份键，已忽略: {}", raw);
-            return null;
+            return;
         }
-        return new Rule(keys, parseKeyList(resetPart));
+        Set<String> reset = parseKeyList(resetPart, false);
+        putTarget(idPart, new Rule(keys, globalIgnored, reset), exactMap, patternList);
     }
 
-    /** 逗号分隔的键名列表；空串返回空集合。 */
-    private static Set<String> parseKeyList(String text) {
+    /** 物品 ID 支持末尾通配：{@code somemod:*} / {@code somemod:gun*}；否则按完整 id 登记。 */
+    private static void putTarget(String token, Rule rule,
+                                  Map<ResourceLocation, Rule> exactMap,
+                                  List<PatternRule> patternList) {
+        if (token.isEmpty()) {
+            LOGGER.warn("[virtual_market] 规则里的物品 ID 为空，已忽略");
+            return;
+        }
+        if (token.endsWith(WILDCARD_SUFFIX)) {
+            String prefix = token.substring(0, token.length() - WILDCARD_SUFFIX.length()).trim();
+            if (prefix.isEmpty() || prefix.indexOf('*') >= 0) {
+                LOGGER.warn("[virtual_market] 物品 ID 只支持末尾一个 *，已忽略: {}", token);
+                return;
+            }
+            patternList.add(new PatternRule(prefix, rule));
+            return;
+        }
+        if (token.indexOf('*') >= 0) {
+            LOGGER.warn("[virtual_market] 物品 ID 只支持末尾一个 *，已忽略: {}", token);
+            return;
+        }
+        ResourceLocation id = ResourceLocation.tryParse(token);
+        if (id == null) {
+            LOGGER.warn("[virtual_market] 规则里的物品 id 不合法，已忽略: {}", token);
+            return;
+        }
+        exactMap.put(id, rule);
+    }
+
+    /**
+     * 逗号分隔的键名列表。
+     *
+     * @param allowWildcard 是否允许键名末尾的 {@code *}（身份键允许，清空 / 忽略键不允许）
+     */
+    private static Set<String> parseKeyList(String text, boolean allowWildcard) {
         Set<String> keys = new LinkedHashSet<>();
         for (String part : text.split(",")) {
             String key = part.trim();
-            if (!key.isEmpty()) {
-                keys.add(key);
+            if (key.isEmpty()) {
+                continue;
             }
+            if (key.indexOf('*') >= 0 && (!allowWildcard || !key.endsWith(WILDCARD_SUFFIX))) {
+                LOGGER.warn("[virtual_market] 这里的键名不支持 * 通配，已忽略: {}", key);
+                continue;
+            }
+            keys.add(key);
         }
         if (keys.size() > MAX_KEYS_PER_ITEM) {
             LOGGER.warn("[virtual_market] 单条规则的键数超过 {}，已截断（原文本: {}）", MAX_KEYS_PER_ITEM, text);
-            List<String> truncated = new ArrayList<>(keys).subList(0, MAX_KEYS_PER_ITEM);
-            keys = new LinkedHashSet<>(truncated);
+            return new LinkedHashSet<>(new ArrayList<>(keys).subList(0, MAX_KEYS_PER_ITEM));
         }
         return keys;
-    }
-
-    @Nullable
-    private static ResourceLocation parseId(@Nullable String raw) {
-        if (raw == null) {
-            return null;
-        }
-        String text = raw.trim();
-        if (text.isEmpty()) {
-            return null;
-        }
-        ResourceLocation id = ResourceLocation.tryParse(text);
-        if (id == null) {
-            LOGGER.warn("[virtual_market] 变体规则里的物品 id 不合法，已忽略: {}", text);
-        }
-        return id;
     }
 
     private static Set<String> normalize(@Nullable List<String> input, List<String> fallback) {
@@ -265,11 +285,35 @@ public final class VariantRules {
             if (++count > MAX_RULES) {
                 break;
             }
-            if (raw != null && !raw.isBlank()) {
-                out.add(raw.trim());
+            if (raw == null) {
+                continue;
             }
+            String key = raw.trim();
+            if (key.isEmpty()) {
+                continue;
+            }
+            if (key.indexOf('*') >= 0 || key.indexOf('|') >= 0) {
+                LOGGER.warn("[virtual_market] 这个列表只接受精确的 NBT 键名，已忽略: {}", key);
+                continue;
+            }
+            out.add(key);
         }
         return Collections.unmodifiableSet(out);
+    }
+
+    private static Set<String> union(Set<String> a, Set<String> b) {
+        if (b.isEmpty()) {
+            return a;
+        }
+        Set<String> out = new LinkedHashSet<>(a);
+        out.addAll(b);
+        return Collections.unmodifiableSet(out);
+    }
+
+    private static List<String> sorted(Set<String> set) {
+        List<String> list = new ArrayList<>(set);
+        list.sort(String::compareTo);
+        return list;
     }
 
     private static List<String> safe(@Nullable List<String> input) {

@@ -70,7 +70,7 @@ public record MarketKey(ResourceLocation id, String variant) implements Comparab
         return new MarketKey(id, variantOf(id, stack.getTag()));
     }
 
-    /** 该物品 id 是否读 NBT 区分身份（内置白名单 + 配置规则，见 {@link VariantRules}）。 */
+    /** 该物品 id 是否读 NBT 区分身份（由配置规则决定，见 {@link VariantRules}）。 */
     public static boolean hasVariant(ResourceLocation id) {
         return VariantRules.hasVariant(id);
     }
@@ -85,7 +85,7 @@ public record MarketKey(ResourceLocation id, String variant) implements Comparab
             return PLAIN;
         }
         String text = NbtCanonicalizer.canonicalText(tag,
-                VariantRules.ruleFor(id).keys(), VariantRules.ignoredKeys());
+                VariantRules.ruleFor(id).keys(), VariantRules.ruleFor(id).ignored());
         if ("{}".equals(text)) {
             return PLAIN;
         }
@@ -110,7 +110,7 @@ public record MarketKey(ResourceLocation id, String variant) implements Comparab
             Set<String> reset = new HashSet<>(VariantRules.resetKeys());
             ResourceLocation id = ForgeRegistries.ITEMS.getKey(stack.getItem());
             if (id != null) {
-                reset.addAll(VariantRules.ruleFor(id).resetKeys());
+                reset.addAll(VariantRules.ruleFor(id).reset());
             }
             for (String key : reset) {
                 tag.remove(key);

@@ -2,164 +2,233 @@ package com.zhaohao.virtualmarket.config;
 
 import com.zhaohao.virtualmarket.market.VariantRules;
 import net.minecraftforge.common.ForgeConfigSpec;
+import net.minecraftforge.fml.config.ModConfig;
+import net.minecraftforge.fml.loading.FMLPaths;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
+import javax.annotation.Nullable;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 变体规则配置，落在 {@code config/virtual_market-common.toml}。
  *
- * <p>决定三件事：哪些物品按 NBT 区分交易身份、区分时看/忽略哪些字段、以及卖出后
- * 留下的「代表栈」要清掉哪些字段。
+ * <p>注释按玩家视角写：每项配置一份【教程 N】，只讲「适合什么 / 怎么写 / 别拿它干什么」。
  *
- * <p>用 {@link ModConfig.Type#COMMON} 而不是 SERVER：COMMON 配置在 {@code config/} 下，
- * 玩家和整合包作者都好找；跨端一致性由模组自己同步 —— 服务端在玩家登录 / 打开界面时
- * 把 {@link VariantRules#snapshot()} 推给客户端，多人时以服务端那份为准。
+ * <p>升级合并：本类额外维护一个内部记账文件 {@value #STATE_FILE}，记录「上一版默认值」。
+ * 版本号变化时，把新版默认值里<b>新增</b>的条目并进玩家配置，不改动玩家自己加 / 删的内容；
+ * 合并后写回配置文件。首次引入机制时只记账不合并，避免把玩家删掉的默认值又塞回去。
  *
- * <p>配置文件里每个配置项都配了一份以【教程 N · 配置项名】开头的通用教程
- * （不依赖任何具体模组）；默认值里顺带附了 TACZ 的现成规则作为参考示例。
- *
- * <p>改了规则之后，已经登记过的商品可能因为哈希变化而对不上旧变体（表现为货架上多出一个
- * 同 id 的新条目）。这是预期，不是 bug：身份规则本来就不该在存档中途随便改。
+ * <p>实现侧用 {@link ModConfig.Type#COMMON}：多人时以服务端这份为准，服务端在玩家登录 /
+ * 打开界面时把规则推给客户端（{@link VariantRules#snapshot()}）。
  */
 public final class VirtualMarketVariantConfig {
 
     private VirtualMarketVariantConfig() {
     }
 
+    private static final Logger LOGGER = LogManager.getLogger("virtual_market");
+
+    /** 默认值版本：每次改动 DEFAULT_* 内容就 +1，玩家升级时会自动合并新增项。 */
+    private static final int DEFAULTS_VERSION = 2;
+
+    /** 内部记账文件（就在 config 目录下，不是给玩家改的）。 */
+    private static final String STATE_FILE = "virtual_market-defaults.txt";
+
     public static final ForgeConfigSpec SPEC;
 
-    /** 整包 NBT 模式的可交易物品ID（只有物品 id）。 */
+    /** 整包 NBT 模式的可交易物品ID（物品 id，可带末尾 *）。 */
     public static final ForgeConfigSpec.ConfigValue<List<? extends String>> FULL_NBT_ITEMS;
 
-    /** 键筛选模式的可交易物品ID 规则列表，格式 {@code "mod:item=Key1,Key2,Prefix*|ResetKey"}。 */
+    /** 键筛选模式的可交易物品ID 规则列表。 */
     public static final ForgeConfigSpec.ConfigValue<List<? extends String>> KEY_FILTER_ITEMS;
 
     /** 全局忽略的顶层 NBT 键。 */
     public static final ForgeConfigSpec.ConfigValue<List<? extends String>> IGNORED_NBT_KEYS;
 
-    /** 全局：生成代表栈时剔除的顶层 NBT 键（模组专用键走 key_filter_items 的 | 后半段）。 */
+    /** 全局：生成代表栈时剔除的顶层 NBT 键。 */
     public static final ForgeConfigSpec.ConfigValue<List<? extends String>> BLUEPRINT_RESET_KEYS;
 
     /**
-     * 默认的键筛选规则：TACZ 的现成示例（可整条删掉，不影响其他模组）。
+     * 默认整包列表：药水 / 附魔书 / 旗帜和普通模组物品一样放在配置里，玩家可以删改。
      *
-     * <p>这里只是给玩家一个「照着改」的模板；教程在配置文件注释里。
+     * <p>哈希兼容：整包模式 + 默认忽略键，与旧版代码里写死的白名单算出的规范化文本一致，
+     * 所以旧存档里这些商品的变体哈希不变。
      */
+    private static final List<String> DEFAULT_FULL = List.of(
+            "minecraft:potion",
+            "minecraft:splash_potion",
+            "minecraft:lingering_potion",
+            "minecraft:enchanted_book",
+            "minecraft:white_banner",
+            "minecraft:orange_banner",
+            "minecraft:magenta_banner",
+            "minecraft:light_blue_banner",
+            "minecraft:yellow_banner",
+            "minecraft:lime_banner",
+            "minecraft:pink_banner",
+            "minecraft:gray_banner",
+            "minecraft:light_gray_banner",
+            "minecraft:cyan_banner",
+            "minecraft:purple_banner",
+            "minecraft:blue_banner",
+            "minecraft:brown_banner",
+            "minecraft:green_banner",
+            "minecraft:red_banner",
+            "minecraft:black_banner");
+
+    /** 默认键筛选规则：TACZ 的现成示例，用不到可整条删掉。 */
     private static final List<String> DEFAULT_KEY_FILTERS = List.of(
-            // 枪：型号 / 皮肤 / 配件参与身份；弹药数、热度、等级等状态只在代表栈里清掉
+            // 枪：型号 / 皮肤 / 配件参与区分；弹药数、热度、等级等状态只在样品里清掉
             "tacz:modern_kinetic_gun=GunId,GunDisplayId,Attachment*"
                     + "|GunCurrentAmmoCount,HasBulletInBarrel,GunFireMode,HeatAmount,OverHeated,"
                     + "DummyAmmo,MaxDummyAmmo,GunLevelExp,AttachmentLock",
-            // 子弹：具体弹种看 AmmoId
             "tacz:ammo=AmmoId",
-            // 配件本体：具体配件看 AttachmentId
             "tacz:attachment=AttachmentId",
-            // 弹药盒：具体弹种看 AmmoId；剩多少发不算身份，买回来给空盒
             "tacz:ammo_box=AmmoId|AmmoCount",
-            // 工作台：同一 item id 下靠 BlockId 区分具体工作台
             "tacz:workbench_a=BlockId",
             "tacz:workbench_b=BlockId",
             "tacz:workbench_c=BlockId");
 
-    /** 与 5.0.0 写死的行为一致；改它 = 改变药水 / 附魔书的哈希。 */
     private static final List<String> DEFAULT_IGNORED = List.of("Damage", "RepairCost", "display");
 
-    /** 只放通用键；模组专用状态写进 key_filter_items 的 {@code |} 后半段。 */
     private static final List<String> DEFAULT_RESET = List.of("Damage", "RepairCost", "display");
 
     static {
         ForgeConfigSpec.Builder builder = new ForgeConfigSpec.Builder();
 
         builder.comment(
-                        "=====================================================================",
-                        " virtual-market · NBT 变体规则",
+                        "============================================================",
+                        " Virtual Market · 交易身份配置（玩家说明）",
                         "",
-                        " 术语：本文件里的「可交易物品ID」指你配置的那一项 —— 整包模式下是一个物品 id，",
-                        " 键筛选模式下是 \"物品id=身份键...\" 整条规则。它不是市场里的「交易 ID」",
-                        " （那个是 物品id + 变体哈希，用 /vm price 查）。",
+                        " 这个文件决定：市场怎么判断两个物品是不是同一种商品。",
                         "",
-                        " 这个文件决定三件事：",
-                        "   1. 哪些可交易物品ID 按 NBT 区分身份    -> full_nbt_items / key_filter_items",
-                        "   2. 区分身份时忽略哪些 NBT 字段        -> ignored_nbt_keys",
-                        "   3. 代表栈（货架展示 / 买入发货那一叠）清掉哪些字段",
-                        "                                       -> blueprint_reset_keys / key_filter_items 的 | 段",
+                        " 默认规则：物品 ID 相同，就是同一种商品。",
+                        " 有些模组用附加数据（NBT）区分具体物品。",
                         "",
-                        " 生效方式：保存后重启游戏（或重载配置）。多人游戏以服务端这份为准，",
-                        " 服务端会在玩家登录 / 打开界面时把规则同步给客户端。",
-                        " 药水 / 附魔书是内置白名单，永远按 NBT 区分，不需要写在这里。",
+                        " 这里告诉市场：哪些物品要看 NBT，看哪些 NBT。",
+                        " 改完保存，重启游戏生效；联机时以服务端这份文件为准。",
                         "",
-                        " 铁律：一个键如果「参与身份」，就不能出现在任何重置键里",
-                        " （blueprint_reset_keys 或 key_filter_items 的 | 后半段），",
-                        " 否则货架展示栈算出的哈希会和卖出时不一致，货架绑定会错位。",
+                        " 物品 ID 怎么查：",
+                        "  1. 按 F3 + H 打开高级提示，鼠标放物品上看。",
+                        "  2. 拿在手里执行 /vm price，输出里“交易 ID：”冒号前就是物品 ID。",
                         "",
-                        " 每项配置下面都有一份以【教程 N · 配置项名】开头的通用教程；",
-                        " 默认值里附了 TACZ 的现成规则，可当作教程 2 的参考示例，不需要可删。",
-                        "=====================================================================")
+                        " 本文件里填的每一项（可交易物品ID）：",
+                        "  要么是一个物品 ID（可带末尾 *）；",
+                        "  要么是“物品ID=数据名”整条规则。",
+                        "",
+                        " * 和 | 是本模组自定义的写法，不是文件格式自带的功能：",
+                        "  *  写在物品 ID 或身份数据名的末尾，表示“以它开头的都算”。",
+                        "     例：somemod:*、somemod:gun*、Attachment*",
+                        "  |  分隔“参与区分的 NBT”和“不参与区分、并会从货架样品清空的 NBT”。",
+                        " 教程 3、4 的列表只接受精确名字，不支持这两个符号。",
+                        "",
+                        " 升级本模组时，新增的默认规则会自动合并进来，不会覆盖你改过的内容。",
+                        " 注意：改规则后，以前卖过的商品可能对不上新规则，",
+                        " 表现为货架上多出同 ID 的新条目。这是正常的。",
+                        "============================================================")
                 .push("variant");
 
         FULL_NBT_ITEMS = builder
                 .comment(
-                        "---------------------------------------------------------------------",
-                        "【教程 1 · full_nbt_items】整包模式：可交易物品ID 的整个 NBT 都参与身份",
+                        "------------------------------------------------------------",
+                        "教程 1：full_nbt_items —— 全部 NBT 都参与区分",
                         "",
-                        " 什么时候用：物品的 NBT 里只有「它是什么」的信息，没有随使用变化的状态。",
-                        " 怎么写：可交易物品ID 列表 —— 整包模式下每条就是一个物品 id，",
-                        "         如 \"somemod:custom_item\"。",
-                        " 效果：该物品除 ignored_nbt_keys 外的全部顶层 NBT 参与身份哈希。",
-                        " 不适合：枪械 / 工具 / 容器 / 背包 —— 弹药数、耐久、内容物一变就多一个商品。",
-                        " 注意：",
-                        "  · 没写进任何规则、也不是药水 / 附魔书的物品，只按 item id 交易（不看 NBT）。",
-                        "  · 箱子 / 潜影盒 / 背包类一律不要加，内容状态会让商品数量爆炸。",
-                        "---------------------------------------------------------------------")
-                .defineListAllowEmpty("full_nbt_items", List.of(), VirtualMarketVariantConfig::isNonBlankString);
+                        "写法：",
+                        "  full_nbt_items = [\"物品ID\", \"物品ID\"]",
+                        "  物品 ID 末尾可加 * 表示前缀通配：",
+                        "    \"somemod:*\"      这个模组的所有物品",
+                        "    \"somemod:gun*\"   这个模组里 Gun 开头的物品",
+                        "  想排除某些 NBT（不参与区分、样品里也清掉），用 | 追加：",
+                        "    \"somemod:item|Counter,Heat\"",
+                        "",
+                        "效果：",
+                        "  NBT 有任何不同，就当成不同商品。",
+                        "",
+                        "适合：",
+                        "  NBT 里只有固定分类数据，没有使用后会变化的数值或内容物。",
+                        "",
+                        "默认值里已经包含（删掉就不再按 NBT 区分）：",
+                        "  minecraft:potion / splash_potion / lingering_potion",
+                        "  minecraft:enchanted_book",
+                        "  16 色旗帜（white_banner … black_banner）",
+                        "",
+                        "不要用于：",
+                        "  箱子、背包、潜影盒：内容物 NBT 会变，里面东西一变就成新商品。",
+                        "  有弹药的枪：弹药数 NBT 会变，打几发就成新商品。",
+                        "------------------------------------------------------------")
+                .defineListAllowEmpty("full_nbt_items", DEFAULT_FULL, VirtualMarketVariantConfig::isNonBlankString);
 
         KEY_FILTER_ITEMS = builder
                 .comment(
-                        "---------------------------------------------------------------------",
-                        "【教程 2 · key_filter_items】键筛选模式：只让可交易物品ID 的指定字段参与身份",
+                        "------------------------------------------------------------",
+                        "教程 2：key_filter_items —— 只让指定 NBT 参与区分",
                         "",
-                        " 什么时候用：NBT 里既有身份信息、又有易变状态（枪、弹药、配件、工作台等）。",
-                        " 写法：每条是一个可交易物品ID，格式 \"物品id=身份键1,身份键2\"",
-                        "  · = 左边是物品 id；右边是参与身份的顶层 NBT 键，逗号分隔；",
-                        "  · 键名末尾的 * 表示前缀匹配：Attachment* 会命中 AttachmentSCOPE / AttachmentMUZZLE；",
-                        "  · 可再用 | 追加「只对本物品生效的代表栈重置键」，例如：",
-                        "      \"somemod:gun=GunId,Attachment*|AmmoCount,Heat\"",
-                        "    表示：身份只看 GunId 和配件；生成货架模板时清掉 AmmoCount / Heat。",
-                        " 为什么需要重置段：身份不看的状态如果留在代表栈里，买家会拿到卖出那一刻的状态，",
-                        " 可能白拿弹药 / 热度。",
-                        " 注意：| 后面的键不能同时出现在 = 右边的身份键里（见文件顶部铁律）。",
-                        "---------------------------------------------------------------------")
+                        "写法：",
+                        "  key_filter_items = [\"物品ID=数据名1,数据名2\"]",
+                        "  物品 ID 同样支持末尾 *（见教程 1）。",
+                        "",
+                        "数据名后面加 *：",
+                        "  表示以它开头的都算。",
+                        "  例：Attachment* 会匹配 AttachmentSCOPE、AttachmentMUZZLE 等。",
+                        "  只匹配顶层数据名；写在数据名中间的 * 无效。",
+                        "",
+                        "| 后面写“不参与区分、并会从样品清空”的 NBT：",
+                        "  写法：\"物品ID=参与区分的NBT|要清空的NBT\"",
+                        "  例：\"somemod:gun=GunId,Attachment*|AmmoCount\"",
+                        "  意思：商品只看 GunId 和配件；货架样品里的 AmmoCount 会清空。",
+                        "",
+                        "适合：",
+                        "  NBT 里同时有固定分类数据和可变状态，只让固定分类数据参与区分。",
+                        "",
+                        "现成示例：",
+                        "  下面列表里默认带着 TACZ 的几条规则，装没装 TACZ 都不影响别的物品，",
+                        "  用不到整条删掉即可；NBT 名以你的 TACZ 版本为准。",
+                        "------------------------------------------------------------")
                 .defineListAllowEmpty("key_filter_items", DEFAULT_KEY_FILTERS, VirtualMarketVariantConfig::isNonBlankString);
 
         IGNORED_NBT_KEYS = builder
                 .comment(
-                        "---------------------------------------------------------------------",
-                        "【教程 3 · ignored_nbt_keys】算身份时全局忽略的字段",
+                        "------------------------------------------------------------",
+                        "教程 3：ignored_nbt_keys —— 这些 NBT 不参与区分",
                         "",
-                        " 什么时候用：某个 NBT 键「不应该决定这是什么商品」，且对所有可交易物品ID 都成立。",
-                        " 默认值：",
-                        "  · Damage      耐久损耗（价格按耐久折算，但不算不同商品）",
-                        "  · RepairCost  铁砧累计惩罚",
-                        "  · display     自定义名 / Lore",
-                        " 效果：所有按 NBT 分身份的可交易物品ID 都不看这些键 -> 掉耐久、改名不会分裂商品。",
-                        " 与教程 4 的区别：这里只影响算哈希，不改代表栈里的实际数据。",
-                        " 注意：改动这里会改变已有变体的哈希，已登记商品可能对不上旧条目。",
-                        "---------------------------------------------------------------------")
+                        "默认：",
+                        "  Damage（耐久磨损）",
+                        "  RepairCost（修理消耗）",
+                        "  display（自定义名字和描述）",
+                        "",
+                        "效果：",
+                        "  同一件物品掉耐久、改名字，仍然算同一种商品、同一个价格。",
+                        "",
+                        "只接受精确的 NBT 名，不支持 * 或 |。",
+                        "一般不用改；改了之后，以前卖过的商品可能对不上新规则。",
+                        "------------------------------------------------------------")
                 .defineListAllowEmpty("ignored_nbt_keys", DEFAULT_IGNORED, VirtualMarketVariantConfig::isNonBlankString);
 
         BLUEPRINT_RESET_KEYS = builder
                 .comment(
-                        "---------------------------------------------------------------------",
-                        "【教程 4 · blueprint_reset_keys】生成代表栈时全局删除的字段",
+                        "------------------------------------------------------------",
+                        "教程 4：blueprint_reset_keys —— 做货架样品时清空这些 NBT",
                         "",
-                        " 什么时候用：某个状态字段不参与身份，但必须从货架模板里清掉。",
-                        " 代表栈 = 卖出时复制出来、用于货架展示和买入发货的那一叠。",
-                        " 与教程 3 的区别：教程 3 只影响算哈希；这里是真的从模板上删掉数据。",
-                        " 默认 Damage/RepairCost/display：卖受损物品后，买回来是满耐久、无自定义名的那一叠。",
-                        " 模组专用的计数器（弹药数等）请写进该物品的 | 段（教程 2），不要写在这里 ——",
-                        " 这里的键会作用于所有按 NBT 区分的可交易物品ID。",
-                        " 铁律：参与身份的键不能写在这里，否则展示栈哈希与卖出时不一致（货架绑定错位）。",
-                        "---------------------------------------------------------------------")
+                        "市场会保存一件样品用来展示和发货。",
+                        "买家拿到的是样品的复制品。",
+                        "这里列出的 NBT，会在做样品时清掉。",
+                        "",
+                        "默认清掉：",
+                        "  Damage、RepairCost、display",
+                        "效果：",
+                        "  卖一件用旧的物品，买回来是新的。",
+                        "",
+                        "只接受精确的 NBT 名，不支持 * 或 |。",
+                        "模组自己的计数器，不要写在这里；写到上面教程 2 的 | 后面。",
+                        "------------------------------------------------------------")
                 .defineListAllowEmpty("blueprint_reset_keys", DEFAULT_RESET, VirtualMarketVariantConfig::isNonBlankString);
 
         builder.pop();
@@ -170,14 +239,13 @@ public final class VirtualMarketVariantConfig {
         return value instanceof String text && !text.isBlank();
     }
 
-    /**
-     * 把配置文件里的规则灌进 {@link VariantRules}。
-     *
-     * <p>配置尚未加载（开发环境下 {@code get()} 会抛异常）时直接返回，规则保持默认值。
-     */
-    public static void reload() {
+    /** 配置加载 / 重载时调用；能拿到 ModConfig 时顺便做默认值合并。 */
+    public static void reload(@Nullable ModConfig config) {
         if (!SPEC.isLoaded()) {
             return;
+        }
+        if (config != null) {
+            mergeDefaults(config);
         }
         // ConfigValue 的类型是 List<? extends String>，copyOf 顺便把类型收敛成 List<String>
         VariantRules.apply(
@@ -185,5 +253,127 @@ public final class VirtualMarketVariantConfig {
                 List.copyOf(KEY_FILTER_ITEMS.get()),
                 List.copyOf(IGNORED_NBT_KEYS.get()),
                 List.copyOf(BLUEPRINT_RESET_KEYS.get()));
+    }
+
+    /** 兼容没有 ModConfig 的调用（例如 FMLCommonSetup 的兜底）。 */
+    public static void reload() {
+        reload(null);
+    }
+
+    // ------------------------------------------------------------------
+    // 默认值合并（升级时自动把新增默认项并进玩家配置）
+    // ------------------------------------------------------------------
+
+    /**
+     * 与上次记账的默认值比较，把<b>新增</b>的默认条目并入玩家列表。
+     *
+     * <p>只加不改：玩家自己加的条目原样保留；玩家删掉的旧默认条目不会被重新加回来
+     * （因为它已经在上一次的记账里，不算“新增”）。首次引入记账时只记录、不合并。
+     */
+    private static void mergeDefaults(ModConfig config) {
+        Path statePath = FMLPaths.CONFIGDIR.get().resolve(STATE_FILE);
+        Map<String, List<String>> state;
+        try {
+            state = readState(statePath);
+        } catch (IOException ex) {
+            LOGGER.warn("[virtual_market] 读取默认值记账文件失败，跳过自动合并: {}", statePath, ex);
+            return;
+        }
+
+        Map<String, List<String>> current = currentDefaults();
+        if (state == null) {
+            // 第一次运行合并机制：把当前默认值里玩家配置缺少的条目补进去（缺什么补什么）
+            state = Map.of();
+        }
+
+        int version = parseVersion(state);
+        if (version >= DEFAULTS_VERSION) {
+            return;
+        }
+
+        boolean changed = false;
+        changed |= mergeList(FULL_NBT_ITEMS, current.get("full"), state.getOrDefault("full", List.of()));
+        changed |= mergeList(KEY_FILTER_ITEMS, current.get("filter"), state.getOrDefault("filter", List.of()));
+        changed |= mergeList(IGNORED_NBT_KEYS, current.get("ignored"), state.getOrDefault("ignored", List.of()));
+        changed |= mergeList(BLUEPRINT_RESET_KEYS, current.get("reset"), state.getOrDefault("reset", List.of()));
+        if (changed) {
+            try {
+                config.save();
+            } catch (Exception ex) {
+                LOGGER.warn("[virtual_market] 保存合并后的配置失败（本次运行仍使用合并结果）", ex);
+            }
+        }
+        writeState(statePath, current);
+        LOGGER.info("[virtual_market] 默认配置已从版本 {} 合并到 {}（只新增，不覆盖自定义内容）",
+                version, DEFAULTS_VERSION);
+    }
+
+    /** 把 defaults 中「上次记账里没有、玩家列表里也没有」的条目追加到玩家列表。 */
+    private static boolean mergeList(ForgeConfigSpec.ConfigValue<List<? extends String>> value,
+                                     List<String> defaults, List<String> applied) {
+        List<String> current = new ArrayList<>(value.get());
+        List<String> additions = new ArrayList<>();
+        for (String entry : defaults) {
+            if (!applied.contains(entry) && !current.contains(entry)) {
+                additions.add(entry);
+            }
+        }
+        if (additions.isEmpty()) {
+            return false;
+        }
+        current.addAll(additions);
+        value.set(current);
+        return true;
+    }
+
+    private static Map<String, List<String>> currentDefaults() {
+        Map<String, List<String>> map = new LinkedHashMap<>();
+        map.put("full", DEFAULT_FULL);
+        map.put("filter", DEFAULT_KEY_FILTERS);
+        map.put("ignored", DEFAULT_IGNORED);
+        map.put("reset", DEFAULT_RESET);
+        return map;
+    }
+
+    /** 读记账文件；文件不存在返回 null。每行 {@code key=value}，同一个 key 可重复。 */
+    @Nullable
+    private static Map<String, List<String>> readState(Path path) throws IOException {
+        if (!Files.isRegularFile(path)) {
+            return null;
+        }
+        Map<String, List<String>> state = new LinkedHashMap<>();
+        for (String line : Files.readAllLines(path, StandardCharsets.UTF_8)) {
+            int eq = line.indexOf('=');
+            if (eq <= 0) {
+                continue;
+            }
+            String key = line.substring(0, eq).trim();
+            state.computeIfAbsent(key, k -> new ArrayList<>()).add(line.substring(eq + 1));
+        }
+        return state;
+    }
+
+    private static void writeState(Path path, Map<String, List<String>> defaults) {
+        List<String> lines = new ArrayList<>();
+        lines.add("version=" + DEFAULTS_VERSION);
+        defaults.forEach((key, values) -> values.forEach(value -> lines.add(key + "=" + value)));
+        try {
+            Files.createDirectories(path.getParent());
+            Files.write(path, lines, StandardCharsets.UTF_8);
+        } catch (IOException ex) {
+            LOGGER.warn("[virtual_market] 写入默认值记账文件失败: {}", path, ex);
+        }
+    }
+
+    private static int parseVersion(Map<String, List<String>> state) {
+        List<String> values = state.get("version");
+        if (values == null || values.isEmpty()) {
+            return 0;
+        }
+        try {
+            return Integer.parseInt(values.get(0).trim());
+        } catch (NumberFormatException ex) {
+            return 0;
+        }
     }
 }
