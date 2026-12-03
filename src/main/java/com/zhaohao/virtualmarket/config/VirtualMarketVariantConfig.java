@@ -37,14 +37,14 @@ public final class VirtualMarketVariantConfig {
     private static final Logger LOGGER = LogManager.getLogger("virtual_market");
 
     /** 默认值版本：每次改动 DEFAULT_* 内容就 +1，玩家升级时会自动合并新增项。 */
-    private static final int DEFAULTS_VERSION = 2;
+    private static final int DEFAULTS_VERSION = 3;
 
     /** 内部记账文件（就在 config 目录下，不是给玩家改的）。 */
     private static final String STATE_FILE = "virtual_market-defaults.txt";
 
     public static final ForgeConfigSpec SPEC;
 
-    /** 整包 NBT 模式的可交易物品ID（物品 id，可带末尾 *）。 */
+    /** 整包 NBT 模式的可交易物品ID（物品 id，可用 * 通配）。 */
     public static final ForgeConfigSpec.ConfigValue<List<? extends String>> FULL_NBT_ITEMS;
 
     /** 键筛选模式的可交易物品ID 规则列表。 */
@@ -67,22 +67,7 @@ public final class VirtualMarketVariantConfig {
             "minecraft:splash_potion",
             "minecraft:lingering_potion",
             "minecraft:enchanted_book",
-            "minecraft:white_banner",
-            "minecraft:orange_banner",
-            "minecraft:magenta_banner",
-            "minecraft:light_blue_banner",
-            "minecraft:yellow_banner",
-            "minecraft:lime_banner",
-            "minecraft:pink_banner",
-            "minecraft:gray_banner",
-            "minecraft:light_gray_banner",
-            "minecraft:cyan_banner",
-            "minecraft:purple_banner",
-            "minecraft:blue_banner",
-            "minecraft:brown_banner",
-            "minecraft:green_banner",
-            "minecraft:red_banner",
-            "minecraft:black_banner");
+            "minecraft:*_banner");
 
     /** 默认键筛选规则：TACZ 的现成示例，用不到可整条删掉。 */
     private static final List<String> DEFAULT_KEY_FILTERS = List.of(
@@ -121,14 +106,14 @@ public final class VirtualMarketVariantConfig {
                         "  2. 拿在手里执行 /vm price，输出里“交易 ID：”冒号前就是物品 ID。",
                         "",
                         " 本文件里填的每一项（可交易物品ID）：",
-                        "  要么是一个物品 ID（可带末尾 *）；",
+                        "  要么是一个物品 ID（可用 * 通配）；",
                         "  要么是“物品ID=数据名”整条规则。",
                         "",
                         " * 和 | 是本模组自定义的写法，不是文件格式自带的功能：",
-                        "  *  写在物品 ID 或身份数据名的末尾，表示“以它开头的都算”。",
-                        "     例：somemod:*、somemod:gun*、Attachment*",
-                        "  |  分隔“参与区分的 NBT”和“不参与区分、并会从货架样品清空的 NBT”。",
-                        " 教程 3、4 的列表只接受精确名字，不支持这两个符号。",
+                        "  *  通配任意一串字符，可出现在物品 ID、数据名、忽略键、清空键里。",
+                        "     例：minecraft:*_banner、somemod:*、Attachment*、*Amount",
+                        "  |  分隔“参与区分的 NBT”和“不参与区分、并从货架样品清空的 NBT”。",
+                        "     只用于 full_nbt_items / key_filter_items 的条目内部；其他列表不支持。",
                         "",
                         " 升级本模组时，新增的默认规则会自动合并进来，不会覆盖你改过的内容。",
                         " 注意：改规则后，以前卖过的商品可能对不上新规则，",
@@ -143,9 +128,9 @@ public final class VirtualMarketVariantConfig {
                         "",
                         "写法：",
                         "  full_nbt_items = [\"物品ID\", \"物品ID\"]",
-                        "  物品 ID 末尾可加 * 表示前缀通配：",
-                        "    \"somemod:*\"      这个模组的所有物品",
-                        "    \"somemod:gun*\"   这个模组里 Gun 开头的物品",
+                        "  物品 ID 支持 * 通配（任意位置）：",
+                        "    \"somemod:*\"        这个模组的所有物品",
+                        "    \"minecraft:*_banner\" 所有颜色的旗帜",
                         "  想排除某些 NBT（不参与区分、样品里也清掉），用 | 追加：",
                         "    \"somemod:item|Counter,Heat\"",
                         "",
@@ -158,7 +143,7 @@ public final class VirtualMarketVariantConfig {
                         "默认值里已经包含（删掉就不再按 NBT 区分）：",
                         "  minecraft:potion / splash_potion / lingering_potion",
                         "  minecraft:enchanted_book",
-                        "  16 色旗帜（white_banner … black_banner）",
+                        "  minecraft:*_banner（一条覆盖 16 色旗帜）",
                         "",
                         "不要用于：",
                         "  箱子、背包、潜影盒：内容物 NBT 会变，里面东西一变就成新商品。",
@@ -173,12 +158,13 @@ public final class VirtualMarketVariantConfig {
                         "",
                         "写法：",
                         "  key_filter_items = [\"物品ID=数据名1,数据名2\"]",
-                        "  物品 ID 同样支持末尾 *（见教程 1）。",
+                        "  物品 ID 同样支持 * 通配（见教程 1）。",
                         "",
-                        "数据名后面加 *：",
-                        "  表示以它开头的都算。",
-                        "  例：Attachment* 会匹配 AttachmentSCOPE、AttachmentMUZZLE 等。",
-                        "  只匹配顶层数据名；写在数据名中间的 * 无效。",
+                        "* 可写在数据名任意位置：",
+                        "  表示匹配任意一串字符。",
+                        "  例：Attachment* 匹配 AttachmentSCOPE、AttachmentMUZZLE 等；",
+                        "      *Amount 匹配 GunCurrentAmmoCount 这类以 Amount 结尾的键。",
+                        "  只匹配顶层数据名，不会递归进物品内部。",
                         "",
                         "| 后面写“不参与区分、并会从样品清空”的 NBT：",
                         "  写法：\"物品ID=参与区分的NBT|要清空的NBT\"",
@@ -207,7 +193,7 @@ public final class VirtualMarketVariantConfig {
                         "效果：",
                         "  同一件物品掉耐久、改名字，仍然算同一种商品、同一个价格。",
                         "",
-                        "只接受精确的 NBT 名，不支持 * 或 |。",
+                        "支持 * 通配（任意位置）；不支持 |。",
                         "一般不用改；改了之后，以前卖过的商品可能对不上新规则。",
                         "------------------------------------------------------------")
                 .defineListAllowEmpty("ignored_nbt_keys", DEFAULT_IGNORED, VirtualMarketVariantConfig::isNonBlankString);
@@ -226,7 +212,7 @@ public final class VirtualMarketVariantConfig {
                         "效果：",
                         "  卖一件用旧的物品，买回来是新的。",
                         "",
-                        "只接受精确的 NBT 名，不支持 * 或 |。",
+                        "支持 * 通配（任意位置）；不支持 |。",
                         "模组自己的计数器，不要写在这里；写到上面教程 2 的 | 后面。",
                         "------------------------------------------------------------")
                 .defineListAllowEmpty("blueprint_reset_keys", DEFAULT_RESET, VirtualMarketVariantConfig::isNonBlankString);

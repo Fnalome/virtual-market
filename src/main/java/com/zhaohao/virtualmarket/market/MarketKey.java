@@ -6,6 +6,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.registries.ForgeRegistries;
 
 import javax.annotation.Nullable;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -112,14 +113,29 @@ public record MarketKey(ResourceLocation id, String variant) implements Comparab
             if (id != null) {
                 reset.addAll(VariantRules.ruleFor(id).reset());
             }
-            for (String key : reset) {
-                tag.remove(key);
+            for (String key : new ArrayList<>(tag.getAllKeys())) {
+                if (shouldReset(reset, key)) {
+                    tag.remove(key);
+                }
             }
             if (tag.isEmpty()) {
                 copy.setTag(null);
             }
         }
         return copy;
+    }
+
+    /** 这个键是否命中重置列表（精确名或 glob 通配）。 */
+    private static boolean shouldReset(Set<String> reset, String key) {
+        if (reset.contains(key)) {
+            return true;
+        }
+        for (String pattern : reset) {
+            if (pattern.indexOf('*') >= 0 && VariantRules.matches(pattern, key)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 是否只是普通物品（不读 NBT）。 */

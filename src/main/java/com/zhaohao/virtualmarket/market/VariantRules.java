@@ -22,10 +22,9 @@ import java.util.Set;
  * <p><b>语法是本模组自定义的</b>（TOML 只把它们当普通字符串）：
  *
  * <ul>
- *   <li>条目里的物品 ID 末尾可加 {@code *} 表示前缀通配，如 {@code somemod:*}、{@code somemod:gun*}；</li>
+ *   <li>物品 ID / 身份键 / 忽略键 / 清空键都支持 {@code *} 通配（任意位置，匹配任意字符串），如 {@code minecraft:*_banner}、{@code Attachment*}、{@code *Amount}；</li>
  *   <li>{@code key_filter_items} 的格式是 {@code "物品ID=身份键1,身份键2|清空键1,清空键2"}；</li>
  *   <li>{@code full_nbt_items} 的格式是 {@code "物品ID|排除键1,排除键2"}（整包模式下的排除项）；</li>
- *   <li>身份键末尾可加 {@code *} 表示前缀通配，如 {@code Attachment*}；</li>
  *   <li>{@code |} 后面统一语义：既不参与区分，也会从货架样品里清掉。</li>
  * </ul>
  *
@@ -38,7 +37,7 @@ public final class VariantRules {
 
     private static final Logger LOGGER = LogManager.getLogger("virtual_market");
 
-    /** 键名 / 物品 ID 末尾的星号表示前缀匹配。 */
+    /** 星号表示「任意长度字符串」的通配符，可出现在任意位置。 */
     public static final String WILDCARD_SUFFIX = "*";
 
     /** 单条规则的键数上限。 */
@@ -74,7 +73,7 @@ public final class VariantRules {
     }
 
     /** 前缀通配的规则（{@code somemod:*}、{@code Attachment*}）。 */
-    private record PatternRule(String prefix, Rule rule) {
+    private record PatternRule(String pattern, Rule rule) {
     }
 
     /** 同步给客户端的一整套规则（原始字符串形态）。 */
@@ -135,8 +134,8 @@ public final class VariantRules {
             return true;
         }
         String text = id.toString();
-        for (PatternRule pattern : patterns) {
-            if (text.startsWith(pattern.prefix())) {
+        for (PatternRule rule : patterns) {
+            if (matches(rule.pattern(), text)) {
                 return true;
             }
         }
@@ -151,7 +150,7 @@ public final class VariantRules {
         }
         String text = id.toString();
         for (PatternRule pattern : patterns) {
-            if (text.startsWith(pattern.prefix())) {
+            if (matches(pattern.pattern(), text)) {
                 return pattern.rule();
             }
         }
@@ -179,7 +178,7 @@ public final class VariantRules {
     // ------------------------------------------------------------------
 
     /**
-     * {@code "物品ID[|排除键1,排除键2]"}；物品 ID 末尾可带 {@code *}。
+     * {@code "物品ID[|排除键1,排除键2]"}；物品 ID 支持 {@code *} 通配。
      *
      * <p>排除键 = 不参与区分，同时会从货架样品里清掉。
      */
@@ -189,7 +188,7 @@ public final class VariantRules {
         String body = raw.trim();
         int bar = body.indexOf('|');
         String idPart = (bar >= 0 ? body.substring(0, bar) : body).trim();
-        Set<String> excluded = bar >= 0 ? parseKeyList(body.substring(bar + 1), false) : Set.of();
+        Set<String> excluded = bar >= 0 ? parseKeyList(body.substring(bar + 1)) : Set.of();
         Set<String> ignored = union(globalIgnored, excluded);
         putTarget(idPart, new Rule(Set.of(), ignored, excluded), exactMap, patternList);
     }
@@ -199,7 +198,7 @@ public final class VariantRules {
     // ------------------------------------------------------------------
 
     /**
-     * {@code "物品ID=身份键1,身份键2[|清空键1,清空键2]"}；物品 ID 与身份键都可带末尾 {@code *}。
+     * {@code "物品ID=身份键1,身份键2[|清空键1,清空键2]"}；物品 ID 与身份键都支持 {@code *} 通配。
      */
     private static void parseFilterEntry(String raw, Set<String> globalIgnored,
                                          Map<ResourceLocation, Rule> exactMap,
@@ -214,16 +213,16 @@ public final class VariantRules {
         String idPart = body.substring(0, eq).trim();
         String identityPart = (bar >= 0 ? body.substring(eq + 1, bar) : body.substring(eq + 1)).trim();
         String resetPart = bar >= 0 ? body.substring(bar + 1) : "";
-        Set<String> keys = parseKeyList(identityPart, true);
+        Set<String> keys = parseKeyList(identityPart);
         if (keys.isEmpty()) {
             LOGGER.warn("[virtual_market] key_filter_items 条目没有列出任何身份键，已忽略: {}", raw);
             return;
         }
-        Set<String> reset = parseKeyList(resetPart, false);
+        Set<String> reset = parseKeyList(resetPart);
         putTarget(idPart, new Rule(keys, globalIgnored, reset), exactMap, patternList);
     }
 
-    /** 物品 ID 支持末尾通配：{@code somemod:*} / {@code somemod:gun*}；否则按完整 id 登记。 */
+    /** 物品 ID 含 {@code *} 时按 glob 通配登记（{@code somemod:*}、{@code minecraft:*_banner}）；否则按完整 id 登记。 */
     private static void putTarget(String token, Rule rule,
                                   Map<ResourceLocation, Rule> exactMap,
                                   List<PatternRule> patternList) {
@@ -231,17 +230,12 @@ public final class VariantRules {
             LOGGER.warn("[virtual_market] 规则里的物品 ID 为空，已忽略");
             return;
         }
-        if (token.endsWith(WILDCARD_SUFFIX)) {
-            String prefix = token.substring(0, token.length() - WILDCARD_SUFFIX.length()).trim();
-            if (prefix.isEmpty() || prefix.indexOf('*') >= 0) {
-                LOGGER.warn("[virtual_market] 物品 ID 只支持末尾一个 *，已忽略: {}", token);
+        if (token.indexOf('*') >= 0) {
+            if (token.equals(WILDCARD_SUFFIX)) {
+                LOGGER.warn("[virtual_market] 单独一个 * 会匹配所有物品，已忽略；请写出前缀，如 somemod:*");
                 return;
             }
-            patternList.add(new PatternRule(prefix, rule));
-            return;
-        }
-        if (token.indexOf('*') >= 0) {
-            LOGGER.warn("[virtual_market] 物品 ID 只支持末尾一个 *，已忽略: {}", token);
+            patternList.add(new PatternRule(token, rule));
             return;
         }
         ResourceLocation id = ResourceLocation.tryParse(token);
@@ -255,17 +249,12 @@ public final class VariantRules {
     /**
      * 逗号分隔的键名列表。
      *
-     * @param allowWildcard 是否允许键名末尾的 {@code *}（身份键允许，清空 / 忽略键不允许）
      */
-    private static Set<String> parseKeyList(String text, boolean allowWildcard) {
+    private static Set<String> parseKeyList(String text) {
         Set<String> keys = new LinkedHashSet<>();
         for (String part : text.split(",")) {
             String key = part.trim();
             if (key.isEmpty()) {
-                continue;
-            }
-            if (key.indexOf('*') >= 0 && (!allowWildcard || !key.endsWith(WILDCARD_SUFFIX))) {
-                LOGGER.warn("[virtual_market] 这里的键名不支持 * 通配，已忽略: {}", key);
                 continue;
             }
             keys.add(key);
@@ -292,13 +281,43 @@ public final class VariantRules {
             if (key.isEmpty()) {
                 continue;
             }
-            if (key.indexOf('*') >= 0 || key.indexOf('|') >= 0) {
-                LOGGER.warn("[virtual_market] 这个列表只接受精确的 NBT 键名，已忽略: {}", key);
+            if (key.indexOf('|') >= 0) {
+                LOGGER.warn("[virtual_market] 这个列表里不能写 |，已忽略: {}", key);
                 continue;
             }
             out.add(key);
         }
         return Collections.unmodifiableSet(out);
+    }
+
+    /**
+     * glob 匹配：{@code *} 代表任意长度（含空）的字符，可出现在任意位置。
+     *
+     * <p>例如 {@code minecraft:*_banner}、{@code Attachment*}、{@code *Amount}。
+     */
+    public static boolean matches(String pattern, String text) {
+        int pi = 0;
+        int ti = 0;
+        int star = -1;
+        int mark = 0;
+        while (ti < text.length()) {
+            if (pi < pattern.length() && pattern.charAt(pi) == '*') {
+                star = pi++;
+                mark = ti;
+            } else if (pi < pattern.length() && pattern.charAt(pi) == text.charAt(ti)) {
+                pi++;
+                ti++;
+            } else if (star >= 0) {
+                pi = star + 1;
+                ti = ++mark;
+            } else {
+                return false;
+            }
+        }
+        while (pi < pattern.length() && pattern.charAt(pi) == '*') {
+            pi++;
+        }
+        return pi == pattern.length();
     }
 
     private static Set<String> union(Set<String> a, Set<String> b) {

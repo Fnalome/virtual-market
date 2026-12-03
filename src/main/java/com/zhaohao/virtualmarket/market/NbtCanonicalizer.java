@@ -72,7 +72,7 @@ public final class NbtCanonicalizer {
     /**
      * 按规则规范化 NBT 树。
      *
-     * @param includedKeys 参与身份的顶层键；<b>空集 = 全部顶层键</b>。末尾带 {@code *} 表示前缀匹配
+     * @param includedKeys 参与身份的顶层键；<b>空集 = 全部顶层键</b>。含 {@code *} 时按 glob 通配（任意位置）
      * @param ignoredKeys  顶层一律剔除的键（{@link #canonicalText(CompoundTag)} 的空集版本不做剔除）
      * @return null / 空标签 / 选中键全都不存在时返回 {@code {}}
      */
@@ -130,18 +130,22 @@ public final class NbtCanonicalizer {
 
     /** 顶层键是否参与身份：不在忽略集合里，且（没设筛选 或）命中筛选规则。 */
     private static boolean selected(String key, Set<String> includedKeys, Set<String> ignoredKeys) {
-        if (ignoredKeys.contains(key)) {
+        if (matchesAny(ignoredKeys, key)) {
             return false;
         }
         if (includedKeys.isEmpty()) {
             return true;
         }
-        for (String pattern : includedKeys) {
-            if (pattern.endsWith(VariantRules.WILDCARD_SUFFIX)) {
-                if (key.startsWith(pattern.substring(0, pattern.length() - VariantRules.WILDCARD_SUFFIX.length()))) {
-                    return true;
-                }
-            } else if (pattern.equals(key)) {
+        return matchesAny(includedKeys, key);
+    }
+
+    /** 精确名或 glob 通配（{@code *}）任一命中即可。 */
+    private static boolean matchesAny(Set<String> patterns, String key) {
+        for (String pattern : patterns) {
+            if (pattern.equals(key)) {
+                return true;
+            }
+            if (pattern.indexOf('*') >= 0 && VariantRules.matches(pattern, key)) {
                 return true;
             }
         }
