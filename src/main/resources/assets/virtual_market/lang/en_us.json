@@ -36,6 +36,12 @@
     "command.virtual_market.price.set": "Set %s: B=%s, S=%s, price=%s",
     "command.virtual_market.deposit.now": "Deposit: %s",
     "command.virtual_market.deposit.change": "Deposit: %s -> %s",
+    "command.virtual_market.market.count": "Tradable list: %s entries",
+    "command.virtual_market.market.added": "Added to tradable list: %s (B=%s, S=%s, price=%s)",
+    "command.virtual_market.market.exists": "Already in the tradable list: %s",
+    "command.virtual_market.market.removed": "Removed from tradable list: %s",
+    "command.virtual_market.market.not_found": "Not in the tradable list: %s",
+    "command.virtual_market.market.cleared": "Tradable list cleared: removed %s entries (deposit kept)",
 
     "debug.virtual_market.no_data": "[Phone] Market data unavailable",
     "debug.virtual_market.header": "-- Phone - My Market --",

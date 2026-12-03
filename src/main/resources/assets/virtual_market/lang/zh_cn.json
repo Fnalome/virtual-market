@@ -36,6 +36,12 @@
     "command.virtual_market.price.set": "已设置 %s：B=%s，S=%s，价格=%s",
     "command.virtual_market.deposit.now": "当前存款：%s",
     "command.virtual_market.deposit.change": "存款：%s → %s",
+    "command.virtual_market.market.count": "可交易列表：%s 项",
+    "command.virtual_market.market.added": "已加入可交易列表：%s（B=%s，S=%s，价格=%s）",
+    "command.virtual_market.market.exists": "已在可交易列表里：%s",
+    "command.virtual_market.market.removed": "已从可交易列表移除：%s",
+    "command.virtual_market.market.not_found": "可交易列表里没有这一项：%s",
+    "command.virtual_market.market.cleared": "已清空可交易列表，共移除 %s 项（存款保留）",
 
     "debug.virtual_market.no_data": "[手机] 拿不到市场数据",
     "debug.virtual_market.header": "── 手机 · 我的市场 ──",

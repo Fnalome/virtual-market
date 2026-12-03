@@ -32,6 +32,10 @@ import java.util.UUID;
  *   /vm deposit set &lt;a&gt;       把存款设成 a
  *   /vm deposit add &lt;a&gt;       存款 +a
  *   /vm deposit remove &lt;a&gt;    存款 -a（最低夹到 0）
+ *   /vm market                查看可交易列表里有几项
+ *   /vm market add            把主手物品加入可交易列表（初值取已有商品均值）
+ *   /vm market remove         把主手物品从可交易列表移除
+ *   /vm market clear          清空可交易列表（存款保留）
  * </pre>
  *
  * <p><b>为什么用主手物品来确定交易 ID</b>：交易身份是 {@link MarketKey}（物品 id + 药水/附魔书的
@@ -88,7 +92,14 @@ public final class MarketCommand {
                         .then(Commands.argument("amount", DoubleArgumentType.doubleArg(0.0D))
                                 .executes(MarketCommand::removeDeposit)));
 
-        return root.then(price).then(deposit);
+        // 可交易列表：增 / 删 / 清空。全部以主手物品的身份键为准
+        LiteralArgumentBuilder<CommandSourceStack> market = Commands.literal("market")
+                .executes(MarketCommand::showMarket)
+                .then(Commands.literal("add").executes(MarketCommand::addToMarket))
+                .then(Commands.literal("remove").executes(MarketCommand::removeFromMarket))
+                .then(Commands.literal("clear").executes(MarketCommand::clearMarket));
+
+        return root.then(price).then(deposit).then(market);
     }
 
     // ------------------------------------------------------------------
@@ -219,6 +230,100 @@ public final class MarketCommand {
         double after = data.deposit(id);
         source.sendSuccess(() -> Component.translatable("command.virtual_market.deposit.change",
                         fmt(before), fmt(after))
+                .withStyle(ChatFormatting.AQUA), false);
+        refresh(player, data);
+        return 1;
+    }
+
+    // ------------------------------------------------------------------
+    // /vm market
+    // ------------------------------------------------------------------
+
+    /** 可交易列表的条目数。 */
+    private static int showMarket(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
+        CommandSourceStack source = ctx.getSource();
+        ServerPlayer player = source.getPlayerOrException();
+        PlayerMarketData data = PlayerMarketData.get(player.level());
+        if (data == null) {
+            return fail(source, "command.virtual_market.no_data");
+        }
+        int count = data.knownKeys(player.getUUID()).size();
+        source.sendSuccess(() -> Component.translatable("command.virtual_market.market.count",
+                        String.valueOf(count))
+                .withStyle(ChatFormatting.AQUA), false);
+        return 1;
+    }
+
+    /** 把主手物品登记进可交易列表；已存在则不动。 */
+    private static int addToMarket(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
+        CommandSourceStack source = ctx.getSource();
+        ServerPlayer player = source.getPlayerOrException();
+        ItemStack stack = player.getMainHandItem();
+        MarketKey key = tradableKey(stack);
+        if (key == null) {
+            return fail(source, "command.virtual_market.not_tradable");
+        }
+        PlayerMarketData data = PlayerMarketData.get(player.level());
+        if (data == null) {
+            return fail(source, "command.virtual_market.no_data");
+        }
+
+        UUID id = player.getUUID();
+        if (data.knows(id, key)) {
+            source.sendSuccess(() -> Component.translatable("command.virtual_market.market.exists",
+                            key.toString())
+                    .withStyle(ChatFormatting.GRAY), false);
+            return 1;
+        }
+
+        // 和「第一次卖出」同一条路径：初值取已有商品均值，变体商品顺手存代表栈
+        MarketState state = data.stateOf(id, key, stack);
+        source.sendSuccess(() -> Component.translatable("command.virtual_market.market.added",
+                        key.toString(), fmt(state.bought()), fmt(state.sold()), fmt(state.price()))
+                .withStyle(ChatFormatting.AQUA), false);
+        refresh(player, data);
+        return 1;
+    }
+
+    /** 把主手物品从可交易列表移除。 */
+    private static int removeFromMarket(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
+        CommandSourceStack source = ctx.getSource();
+        ServerPlayer player = source.getPlayerOrException();
+        ItemStack stack = player.getMainHandItem();
+        MarketKey key = tradableKey(stack);
+        if (key == null) {
+            return fail(source, "command.virtual_market.not_tradable");
+        }
+        PlayerMarketData data = PlayerMarketData.get(player.level());
+        if (data == null) {
+            return fail(source, "command.virtual_market.no_data");
+        }
+
+        if (!data.removeKey(player.getUUID(), key)) {
+            source.sendSuccess(() -> Component.translatable("command.virtual_market.market.not_found",
+                            key.toString())
+                    .withStyle(ChatFormatting.GRAY), false);
+            return 1;
+        }
+        source.sendSuccess(() -> Component.translatable("command.virtual_market.market.removed",
+                        key.toString())
+                .withStyle(ChatFormatting.AQUA), false);
+        refresh(player, data);
+        return 1;
+    }
+
+    /** 清空可交易列表（存款保留）。 */
+    private static int clearMarket(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
+        CommandSourceStack source = ctx.getSource();
+        ServerPlayer player = source.getPlayerOrException();
+        PlayerMarketData data = PlayerMarketData.get(player.level());
+        if (data == null) {
+            return fail(source, "command.virtual_market.no_data");
+        }
+
+        int removed = data.clearKeys(player.getUUID());
+        source.sendSuccess(() -> Component.translatable("command.virtual_market.market.cleared",
+                        String.valueOf(removed))
                 .withStyle(ChatFormatting.AQUA), false);
         refresh(player, data);
         return 1;

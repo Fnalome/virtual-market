@@ -226,6 +226,38 @@ public class PlayerMarketData extends SavedData {
         return holding.state;
     }
 
+    /**
+     * 从该玩家的可交易列表里删掉一个身份键（作弊指令用）。
+     *
+     * <p>只删市场记录：不动玩家的物品、不动存款；货架与价格由调用方刷新。
+     *
+     * @return 确实删掉了返回 true；本来就不存在返回 false
+     */
+    public boolean removeKey(UUID id, MarketKey key) {
+        Entry e = this.entries.get(id);
+        if (e == null || e.holdings.remove(key) == null) {
+            return false;
+        }
+        setDirty();
+        return true;
+    }
+
+    /**
+     * 清空该玩家的可交易列表（作弊指令用）。<b>存款保留</b>。
+     *
+     * @return 清掉的条目数
+     */
+    public int clearKeys(UUID id) {
+        Entry e = this.entries.get(id);
+        if (e == null || e.holdings.isEmpty()) {
+            return 0;
+        }
+        int count = e.holdings.size();
+        e.holdings.clear();
+        setDirty();
+        return count;
+    }
+
     /** 该键的市场状态；没记录过返回 null（不产生副作用）。 */
     @Nullable
     public MarketState stateOrNull(UUID id, @Nullable MarketKey key) {
